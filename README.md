@@ -38,6 +38,25 @@ You need Windows, Node.js 24.13 or newer, Git, and at least one agent: Claude Co
 
 **Let it work for days:** answer the session brief once (`npm run cli -- team brief`), then start Pilot (`npm run cli -- team pilot`). Pilot asks the planner for the next work each cycle, waits out usage limits and keeps going until the brief's end date. A 3-minute walkthrough is in [docs/DEMO.md](docs/DEMO.md).
 
+## New in v2
+
+- **Self-upgrade loop.** Findings become upgrades that go through research, plan, build, a local test stage, merge and measure. An upgrade that makes the numbers worse (failing tests, stage errors, slower startup, more memory, a bigger bundle) is undone automatically.
+- **Try two ways.** For a risky item, two agents build different approaches. Cobble keeps the one that passes its checks with the better numbers.
+- **Live preview.** Starts the project's dev server and shows it in a pane next to the chat, with a screenshot the agents can look at.
+- **Run and ship.** Detects run, build and test commands (Node, Vite, Python). Deploys to Vercel, Netlify, Firebase or a Docker image through your own signed-in CLIs. Production needs your click and a passing local stage for that exact commit, and Roll back puts the previous version back.
+- **See changes before they land.** Optionally holds finished runs for your review. You see the changed files and diff, then approve or reject.
+- **Memory page.** Shows what the team has learned, the project notes files, and similar past work, and lets you forget a lesson.
+- **Web answers.** Questions that need current facts get a short web lookup. Project names, people, paths and emails are stripped from the query first. You can turn it off.
+- **Clickable file links.** `src/app.ts:42:7` in any chat message opens in your editor at that line, or in the built-in viewer.
+- **Never stops on its own.** If an agent is signed out, out of quota or can't use its model, Cobble sets it aside, hands its role to another strong agent and retries. A run stuck three times for the same reason is parked, and work moves to the next item.
+- **Small local helpers (optional).** A small Ollama model can sort chat messages, word the digest and shorten long logs. Every job has a strict JSON format, a short timeout and a plain fallback. Off by default.
+
+## How Cobble uses Claude
+
+- **Claude Code as a team member.** Any role (planner, coder, reviewer, tester) can be Claude Code running on your own login. Cobble reads its JSON output for token usage and cost, and stops new turns before a usage limit.
+- **Claude through the API.** With an API key in your environment, the `claude-api` agent works the same way, billed per use.
+- **Built with Claude.** Much of v2 (the items marked "built by Claude" in `docs/BACKLOG.md`) was written by Claude Code, working alongside the Cobble agent team that builds Cobble itself.
+
 Source 0.4.14 adds [AppContainer file/network isolation for the trusted preflight worker](docs/internal/WINDOWS-REVIEW-CONTAINMENT.md), with zero network capabilities and authenticated OS accounting. No semantic model is enabled. Source 0.4.13 adds [Windows-enforced review-worker resource limits and crash cleanup](docs/internal/WINDOWS-REVIEW-GUARD.md), without enabling model inference. Source 0.4.12 fixed relay socket cleanup and adds end-to-end network request deadlines; see [technical release verification and remaining gates](docs/TECHNICAL-RELEASE-0.4.12.md). Source 0.4.11 added the [independent-review import and adjudication workflow](docs/internal/INDEPENDENT-REVIEW-WORKFLOW.md), with no automatic label adoption or semantic enablement. Source 0.4.10 added the [bounded review-worker preflight foundation](docs/internal/REVIEW-WORKER-DELIVERY.md), without enabling a model or automatic semantic reviews. Source 0.4.9 added the [plan evaluation harness and a 63-case synthetic bootstrap](docs/internal/PLAN-EVALUATION-DELIVERY.md); independent human review and the 300-case gate remain pending. Previous source deliveries added [agent receipts/Gemini CLI hooks](docs/internal/AGENT-TURN-DELIVERY.md), [incremental monitoring](docs/internal/INCREMENTAL-MONITORING-DELIVERY.md), [changed-function evidence](docs/internal/CHANGED-SYMBOL-DELIVERY.md), [scoped exceptions](docs/internal/PLAN-EXCEPTIONS-DELIVERY.md), [plan retrieval](docs/internal/PLAN-MEMORY-DELIVERY.md) and [durable evidence](docs/internal/ANALYSIS-EVIDENCE-DELIVERY.md). See [the backend execution plan](docs/internal/BACKEND-EXECUTION-PLAN.md). Live provider verification and the optional semantic reviewer remain future work.
 
 UI update (28 October): Vyom's newer UI/window changes and the supplied Pebble reference animations are integrated. See [playback mapping and local testing](docs/internal/PEBBLE-REFERENCE-INTEGRATION.md). The 0.4.2 installer below predates this source update; use `npm run dev` to test the latest UI.
@@ -283,3 +302,7 @@ Preview changes with `cobble team daemon install --dry-run --data PATH`. Remove 
 While runs are active, the daemon holds a temporary keep-awake request using Windows SetThreadExecutionState, macOS `caffeinate`, or Linux `systemd-inhibit` when available. It releases the request when idle or stopped; power settings are unchanged. The daemon restores interrupted automation with its saved options. A user stop, including Ctrl+C in CLI pilot/autopilot, clears the saved automation and is never undone by recovery. `team daemon status` includes the latest recovery from the last seven days.
 
 The daemon watchdog `ensure` respects a user daemon stop until an explicit start (including a desktop background toggle or `--detach`). The watchdog command uses the Node CLI, so install it from the CLI; packaged-app installation is a known limitation.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
