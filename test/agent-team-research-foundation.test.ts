@@ -264,7 +264,7 @@ test("pipeline reuses SQLite summaries and filters every unsupported claim", asy
       async writeReport({ sources }) {
         return {
           findings: [
-            { text: "Supported", sourceIds: [sources[0].id] },
+            { text: "Supported", sourceIds: [sources[0].id], confidence: 0.8 },
             { text: "Uncited", sourceIds: [] },
             { text: "Unknown", sourceIds: ["missing"] },
             { text: "Mixed", sourceIds: [sources[0].id, "missing"] },

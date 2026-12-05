@@ -44,14 +44,16 @@ export function pilotPrompt(input: {
   minutesLeft: number;
   spendLeftUsd?: number;
   roles: TeamRole[];
+  /** Auto mode: the core plan is done, keep improving the product. */
+  improve?: boolean;
 }): string {
   const clip = (s: string) => s.slice(0, 6000);
   return `Choose the next work in ONE read-only turn. No tools, edits or network.
-Choose 1-4 items in dependency order from plan and session brief priority.
+Choose 2-4 items in dependency order from plan and session brief priority (at least 2 whenever 2 or more open items can be built independently, so the team never works on just one thing while another slot is idle). Items starting "Reported by the user:" are bugs or fixes the user asked for: choose them first.
 Copy existing open item text exactly when choosing it. Skip work that does not fit the time left.
 Give each item a role from ${input.roles.join(", ")}, rough integer minutes and a 2-6 word label like "UI: settings page".
 New item format: "- [ ] <what> — done when: test ... in a file named test/<name>.test.ts".
-Return done:true when nothing useful is left.
+${input.improve ? "AUTO MODE: the core plan is done but time is left. Keep improving the product until the end: propose the next most valuable items that fit the plan, such as new features users would want, robustness, tests, performance, cleaner and safer data, and docs. Never repeat finished or flagged items. Return done:true only if truly nothing useful is left." : "Return done:true when nothing useful is left."}
 Minutes left: ${input.minutesLeft}; spend left USD: ${input.spendLeftUsd ?? "unspecified"}.
 Plan:\n${clip(input.planText)}
 Session brief:\n${clip(input.briefText)}
@@ -235,9 +237,26 @@ export interface PilotDeps {
   onCycle?(e: { cycle: number; items: PilotItem[] }): void;
   /** Waits between retries (tests pass a fake). */
   sleep?(ms: number): Promise<void>;
-  /** The optional small local helper model; wording only. */
-  helper?: HelperRunner;
+  /** The optional small local helper model, read each round; wording only. */
+  helper?(): HelperRunner | undefined;
+  /**
+   * Tells the user that everything in the plan is done (once per time the
+   * plan runs out); Pilot then waits for new work until the end date.
+   */
+  onPlanDone?(message: string): Promise<void> | void;
+  /** Wait for new work until the end date when the plan is done (default: stop). */
+  keepWaiting?: boolean;
+  /**
+   * Auto mode, read each round: when the plan is done, the planner keeps
+   * proposing improvements until the end date instead of waiting.
+   */
+  autoMode?(): boolean;
 }
+
+/** How often Pilot looks for new work while it waits (no AI is called). */
+export const PILOT_STANDBY_MS = 10 * 60_000;
+/** In auto mode: improvement rounds in a row with nothing new before Pilot waits instead. */
+export const PILOT_IMPROVE_MISSES = 2;
 
 /** A planner that hits a usage limit or fails is retried this often before Pilot gives up. */
 export const PILOT_PLANNER_RETRIES = 12;
@@ -262,15 +281,36 @@ export async function runPilot(deps: PilotDeps): Promise<{
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const items: PilotItem[][] = [];
   try {
-    const brief = deps.brief();
-    const end = pilotEndTime(brief);
-    if (!brief || end === undefined)
+    let brief = deps.brief();
+    const firstEnd = pilotEndTime(brief);
+    if (!brief || firstEnd === undefined)
       throw new Error(
         "Save a session brief with the time available first (cobble team brief)",
       );
-    const planner = deps.planner();
-    if (!planner) throw new Error("Assign a planner first");
+    let end: number = firstEnd;
+    if (!deps.planner()) throw new Error("Assign a planner first");
+    // What the plan looked like when Pilot last ran out of work.
+    let waitingSince: string | undefined;
+    // Auto mode: the core plan is done and the planner proposes improvements.
+    let improving = false;
+    let improveMisses = 0;
+    const fingerprint = async () => {
+      const b = deps.brief();
+      return JSON.stringify([
+        b?.priority,
+        b?.endDate,
+        b?.days,
+        backlogSummary(await deps.readBacklog()).open,
+      ]);
+    };
     for (;;) {
+      // A new priority or end date said in the chat counts from the next round.
+      const latest = deps.brief();
+      const latestEnd = pilotEndTime(latest);
+      if (latest && latestEnd !== undefined) {
+        brief = latest;
+        end = latestEnd;
+      }
       if (deps.shouldStop()) {
         reason = "stopped";
         break;
@@ -291,6 +331,16 @@ export async function runPilot(deps: PilotDeps): Promise<{
         reason = "max_cycles";
         break;
       }
+      // The planner is looked up each round, so a role change said in the
+      // chat ("make claude the planner") applies from the next round.
+      const planner = deps.planner();
+      if (!planner) {
+        if (++plannerFailures > PILOT_PLANNER_RETRIES)
+          throw new Error("No planner is assigned");
+        await deps.notify("No planner is assigned; Pilot waits for one.");
+        await sleep(Math.max(0, Math.min(PILOT_RETRY_MS, end - deps.now())));
+        continue;
+      }
       const summary = backlogSummary(await deps.readBacklog());
       const context = await deps.context();
       const result = await planner.run({
@@ -308,6 +358,7 @@ export async function runPilot(deps: PilotDeps): Promise<{
             brief.apiSpendLimitUsd === undefined
               ? undefined
               : brief.apiSpendLimitUsd - spent,
+          improve: improving,
         }),
       });
       plannerSpend += result.usage?.costUsd ?? 0;
@@ -331,12 +382,14 @@ export async function runPilot(deps: PilotDeps): Promise<{
       if (result.rateLimited || result.exitCode !== 0) {
         if (++plannerFailures > PILOT_PLANNER_RETRIES)
           throw new Error(`Planner failed: ${result.finalText.slice(0, 300)}`);
+        // The first retries come quickly (2, 4, 8 minutes, then 15).
+        const wait = result.rateLimited ? PILOT_RETRY_MS : Math.min(PILOT_RETRY_MS, 2 * 60_000 * 2 ** (plannerFailures - 1));
         await deps.notify(
           result.rateLimited
-            ? "Planner hit its usage limit; Pilot waits and tries again."
-            : "Planner turn failed; Pilot waits and tries again.",
+            ? "Pilot's planner hit its usage limit; Pilot waits and tries again."
+            : `Pilot's planner turn failed (${result.finalText.replace(/\s+/g, " ").trim().slice(0, 200) || `exit ${result.exitCode}`}); Pilot tries again in ${Math.round(wait / 60_000)} minutes.`,
         );
-        await sleep(Math.max(0, Math.min(PILOT_RETRY_MS, end - deps.now())));
+        await sleep(Math.max(0, Math.min(wait, end - deps.now())));
         continue;
       }
       const reply = parsePilotReply(result.finalText, {
@@ -356,8 +409,53 @@ export async function runPilot(deps: PilotDeps): Promise<{
             r.reason === "already in the backlog" ||
             r.reason === "does not fit the time left",
         );
+      if (
+        (reply.done || (!reply.items.length && settled)) &&
+        deps.autoMode?.() &&
+        improveMisses < PILOT_IMPROVE_MISSES
+      ) {
+        // Auto mode: the plan is done but time is left, so keep improving.
+        if (improving) improveMisses++;
+        else {
+          improving = true;
+          const until = new Date(end).toISOString().slice(0, 10);
+          const text = `The core plan is done. Auto mode is on, so the team keeps improving the product until ${until}: new features that fit the plan, robustness, tests and cleaner data.`;
+          await deps.notify(text);
+          await deps.onPlanDone?.(text);
+        }
+        continue;
+      }
       if (reply.done || (!reply.items.length && settled)) {
-        reason = "nothing_left";
+        // Everything in the plan is done. Tell the user once, then wait for
+        // new work (a new priority, new backlog items, a later end date)
+        // until the end date, checking without calling any AI.
+        const now = await fingerprint();
+        if (waitingSince !== now) {
+          waitingSince = now;
+          const until = new Date(end).toISOString().slice(0, 10);
+          const text = `Everything in the plan is done. Pilot keeps watching until ${until}: tell Cobble what to build next (for example \u201cpriority: \u2026\u201d) and it carries on by itself.`;
+          await deps.notify(text);
+          await deps.onPlanDone?.(text);
+        }
+        let woke = false;
+        while (deps.keepWaiting && !woke) {
+          if (deps.shouldStop() || deps.now() >= end) break;
+          const before = deps.now();
+          await sleep(Math.max(0, Math.min(PILOT_STANDBY_MS, end - deps.now())));
+          if (deps.shouldStop()) break;
+          const latest = deps.brief();
+          const latestEnd = pilotEndTime(latest);
+          if (latest && latestEnd !== undefined) end = latestEnd;
+          woke = (await fingerprint()) !== waitingSince;
+          // A clock that does not move while waiting (a test's fake clock)
+          // can never reach the end date: stop waiting.
+          if (!woke && deps.now() <= before) break;
+        }
+        if (woke) {
+          plannerFailures = 0;
+          continue;
+        }
+        reason = deps.shouldStop() ? "stopped" : "nothing_left";
         break;
       }
       if (!reply.items.length) {
@@ -370,6 +468,7 @@ export async function runPilot(deps: PilotDeps): Promise<{
         continue;
       }
       plannerFailures = 0;
+      improveMisses = 0;
       const fresh = reply.items.filter((item) => !item.existing);
       if (fresh.length)
         await deps.addItems(
@@ -381,9 +480,10 @@ export async function runPilot(deps: PilotDeps): Promise<{
       deps.onCycle?.({ cycle: cycles, items: reply.items });
       // The optional local helper may reword the phone labels; the work
       // items themselves never change.
-      const labels = deps.helper
+      const helper = deps.helper?.();
+      const labels = helper
         ? await wordNextUp(
-            deps.helper,
+            helper,
             reply.items.slice(0, 5).map((i) => i.label),
           )
         : reply.items.map((i) => i.label);
@@ -425,4 +525,13 @@ export async function runPilot(deps: PilotDeps): Promise<{
   } finally {
     await deps.sendDigest(reason, startedAt);
   }
+}
+
+/**
+ * Whether a backlog item is one Pilot chose. Items are read cut at 1,000
+ * characters while Pilot gives their full text, so long items match by
+ * their beginning.
+ */
+export function pilotItemMatches(chosen: readonly string[], itemText: string): boolean {
+  return chosen.some((t) => t === itemText || (itemText.length >= 200 && t.startsWith(itemText)));
 }

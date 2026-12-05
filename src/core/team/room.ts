@@ -36,6 +36,16 @@ export interface RoomRoster {
   lends: TeamAgentId[];
   updatedAt: string;
 }
+/** A task in progress in a member's run, for the team's work map. */
+export interface RoomWork {
+  taskId: string;
+  title: string;
+  area: string;
+  files: string[];
+  state: string;
+  agent?: string;
+  member?: string;
+}
 export interface RoomRun {
   id: string;
   ownerId: string;
@@ -43,6 +53,38 @@ export interface RoomRun {
   goal: string;
   state: string;
   updatedAt: string;
+  /** Active tasks (bounded), so every member's Pebble sees who works on what. */
+  work?: RoomWork[];
+}
+const WORK_STATES = ["queued", "running", "needs_decision", "needs_human"];
+const WORK_AREAS_ALLOWED = ["frontend", "backend", "data", "tests", "docs", "infra", "other"];
+/** Keeps only well-formed, bounded work entries; never throws. */
+export function cleanRoomWork(value: unknown): RoomWork[] {
+  if (!Array.isArray(value)) return [];
+  const out: RoomWork[] = [];
+  for (const raw of value.slice(0, 40)) {
+    if (!raw || typeof raw !== "object") continue;
+    const w = raw as Record<string, unknown>;
+    const taskId = typeof w.taskId === "string" ? w.taskId.slice(0, 40) : "";
+    const title = typeof w.title === "string" ? w.title.trim().slice(0, 200) : "";
+    if (!/^[\w.-]{1,40}$/.test(taskId) || !title) continue;
+    const state = WORK_STATES.includes(String(w.state)) ? String(w.state) : "";
+    if (!state) continue;
+    out.push({
+      taskId,
+      title,
+      area: WORK_AREAS_ALLOWED.includes(String(w.area)) ? String(w.area) : "other",
+      files: Array.isArray(w.files)
+        ? w.files
+            .filter((f): f is string => typeof f === "string" && f.length <= 200 && !f.includes(".."))
+            .slice(0, 20)
+        : [],
+      state,
+      ...(typeof w.agent === "string" && /^[\w-]{1,20}$/.test(w.agent) ? { agent: w.agent } : {}),
+      ...(typeof w.member === "string" && /^[\w-]{1,40}$/.test(w.member) ? { member: w.member } : {}),
+    });
+  }
+  return out;
 }
 export interface RoomChat {
   runId: string;
@@ -130,7 +172,13 @@ export type RoomPost =
     }
   | {
       type: "run";
-      run: { id: string; goal: string; state: string; updatedAt: string };
+      run: {
+        id: string;
+        goal: string;
+        state: string;
+        updatedAt: string;
+        work?: RoomWork[];
+      };
     }
   | { type: "chat"; runId: string; message: TeamChatMessage }
   | { type: "say"; id?: string; runId: string; text: string }
@@ -293,6 +341,7 @@ export class AgentRoom {
           goal: str(run.goal, ROOM_LIMITS.goal, "goal", 1),
           state: String(run.state),
           updatedAt: iso(run.updatedAt, "run time"),
+          ...(Array.isArray(run.work) ? { work: cleanRoomWork(run.work) } : {}),
         };
         return { kind: "agent-run", data };
       }

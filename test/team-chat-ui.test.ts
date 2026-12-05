@@ -183,8 +183,9 @@ test("Team Chat without a run asks the planner, or explains what is missing", ()
     canChat: false,
     chatHint: "Assign a planner and at least one worker role to start.",
   });
-  assert.match(blocked, /<textarea[^>]*disabled/);
-  assert.match(blocked, /Assign a planner/);
+  // You can always message Cobble, even with no planner set.
+  assert.doesNotMatch(blocked, /<textarea[^>]*disabled/);
+  assert.doesNotMatch(blocked, /Assign a planner/);
   const questions = render({
     snapshot: snapshot("needs_human", {
       kind: "questions",

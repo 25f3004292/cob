@@ -339,7 +339,7 @@ test("stop notices are emitted once for repeated turns in one episode", async ()
     await f.cleanup();
   }
 });
-test("observed rate limit learns a budget for later windows without stopping immediately", () => {
+test("only a real limit stops an agent: its own 'limit reached' answer, until the reset", () => {
   let now = Date.parse("2026-01-01T00:00:00Z");
   const limits = new UsageLimits(memorySettings(), () => now);
   const failed = limits.recordTurn("codex", {
@@ -347,10 +347,24 @@ test("observed rate limit learns a budget for later windows without stopping imm
     rateLimited: true,
     retryAfterMinutes: 60,
   });
-  assert.equal(failed.stopped, false);
+  assert.equal(failed.stopped, true, "the agent said its limit is reached");
+  assert.equal(failed.resetsAt, new Date(now + 60 * 60000).toISOString());
   assert.equal(failed.learnedBudgetTokens, 1000);
-  now += 5 * 3600e3 + 1;
-  assert.equal(limits.recordTurn("codex", { usage: usage(960) }).stopped, true);
+  now += 60 * 60000 + 1;
+  assert.equal(limits.status("codex").stopped, false, "back after the reset");
+  // Cobble's own estimate (here far above the learned budget) never stops work.
+  const later = limits.recordTurn("codex", { usage: usage(5000) });
+  assert.ok(later.percent > 100);
+  assert.equal(later.source, "estimated");
+  assert.equal(later.stopped, false);
+});
+
+test("a budget the user set still stops at the threshold", () => {
+  const now = Date.parse("2026-01-01T00:00:00Z");
+  const limits = new UsageLimits(memorySettings(), () => now);
+  limits.setBudget("codex", { budgetTokens: 1000, windowHours: 5 });
+  assert.equal(limits.recordTurn("codex", { usage: usage(900) }).stopped, false);
+  assert.equal(limits.recordTurn("codex", { usage: usage(100) }).stopped, true);
 });
 
 test("reported samples expire and stop history and notice claims survive reload", () => {

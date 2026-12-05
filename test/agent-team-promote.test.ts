@@ -150,10 +150,11 @@ test("red tests leave dev untouched and report the twice-failed file", async (t)
   const result = await promote({
     ...f,
     git: undefined,
-    run: async (command) => {
+    run: async (command, cwd) => {
       commands.push(command);
       return {
-        passed: command.includes("typecheck") || command.includes("b.test.ts"),
+        // a.test.ts passed before this work: the work broke it.
+        passed: command.includes("typecheck") || command.includes("b.test.ts") || cwd.includes("promote-base"),
         output: "failure evidence",
       };
     },
@@ -209,7 +210,7 @@ test("flaky file passes on retry and promotion succeeds", async (t) => {
 
 test("dirty workspace is refused before checks", async (t) => {
   const f = await fixture(t);
-  await writeFile(join(f.repo, "dirty.txt"), "uncommitted");
+  await writeFile(join(f.repo, "test", "a.test.ts"), "// edited, not committed\n");
   let checks = 0;
   const result = await promote({
     ...f,
@@ -457,4 +458,67 @@ test("service requires a workspace before promoting", async () => {
   } finally {
     service.store.close();
   }
+});
+
+test("untracked local files (like .claude/settings) do not block promotion", async (t) => {
+  const f = await fixture(t);
+  await mkdir(join(f.repo, ".claude"));
+  await writeFile(join(f.repo, ".claude", "settings.local.json"), "{}");
+  const result = await promote({ ...f, git: undefined, run: async () => ({ passed: true, output: "ok" }) });
+  assert.equal(result.status, "promoted", result.message);
+  assert.equal(await f.git("rev-parse", "dev"), f.sha);
+  assert.equal(await readFile(join(f.repo, ".claude", "settings.local.json"), "utf8"), "{}");
+});
+
+test("an untracked file the promotion would overwrite is kept and the branch is unchanged", async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.repo, "change.txt"), "mine, not committed");
+  const result = await promote({ ...f, git: undefined, run: async () => ({ passed: true, output: "ok" }) });
+  assert.notEqual(result.status, "promoted");
+  assert.equal(await f.git("rev-parse", "dev"), f.old);
+  assert.equal(await readFile(join(f.repo, "change.txt"), "utf8"), "mine, not committed");
+});
+
+test("a test that was already failing before the work does not block it", async (t) => {
+  const f = await fixture(t);
+  const result = await promote({
+    ...f,
+    git: undefined,
+    run: async (command) => ({
+      // The whole suite and a.test.ts fail, before and after the work alike.
+      passed: !command.includes("test") || command.includes("b.test.ts") || command.includes("typecheck"),
+      output: "still red",
+    }),
+  });
+  assert.equal(result.status, "promoted", result.message);
+  assert.deepEqual(result.steps[1]!.alreadyFailing, ["test/a.test.ts"]);
+  assert.deepEqual(result.steps[1]!.failedFiles, []);
+  assert.match(result.message, /already failing before this work and did not block it: test\/a.test.ts/);
+  assert.deepEqual(await readdir(f.worktreeRoot), [], "both worktrees are removed");
+});
+
+test("an app update runs only the tests related to the change, or none when nothing is related", async (t) => {
+  const f = await fixture(t);
+  const commands: string[] = [];
+  const targeted = await promote({
+    ...f,
+    git: undefined,
+    targetedTests: async (changed) => {
+      assert.ok(changed.length > 0, "the changed files are given");
+      return ["test/a.test.ts"];
+    },
+    run: async (command) => {
+      commands.push(command);
+      return { passed: true, output: "ok" };
+    },
+  });
+  assert.equal(targeted.status, "promoted", targeted.message);
+  assert.ok(commands.includes('npx tsx --test "test/a.test.ts"'), commands.join(" | "));
+  assert.ok(!commands.some((c) => c.includes("test/*.test.ts")), "not the whole suite");
+  assert.deepEqual(targeted.steps.find((s) => s.name === "tests")!.targeted, ["test/a.test.ts"]);
+
+  const g = await fixture(t);
+  const none = await promote({ ...g, git: undefined, targetedTests: async () => [], run: async () => ({ passed: true, output: "" }) });
+  assert.equal(none.status, "promoted", none.message);
+  assert.equal(none.steps.find((s) => s.name === "tests")!.output, "No tests are related to this change.");
 });

@@ -1,7 +1,7 @@
 import type { AgentLoginType, AgentCostPart } from "../../shared/cost-label";
 import type { ControlCommand } from "./control-commands";
 
-/** Agent Team: shared types. See docs/AGENT-TEAM-PLAN.md. */
+/** Agent Team: shared types. See docs/internal/AGENT-TEAM-PLAN.md. */
 /**
  * claude/codex/gemini: the user's installed coding-agent CLIs.
  * claude-api: Claude through the Anthropic API (pay per use, own key).
@@ -9,7 +9,9 @@ import type { ControlCommand } from "./control-commands";
  * (Ollama, LM Studio, Gemini/OpenRouter/Groq free tiers).
  */
 export type TeamAgentId =
-  "claude" | "codex" | "gemini" | "claude-api" | "free" | "teammate";
+  "claude" | "codex" | "gemini" | "claude-api" | "free" | "teammate" | "custom";
+/** Runs that fix a pull request on its own branch; they never hold up the build plan. */
+export const PR_FIX_PREFIX = "Pull request fix: ";
 export const TEAM_AGENTS: readonly TeamAgentId[] = [
   "claude",
   "codex",
@@ -17,6 +19,7 @@ export const TEAM_AGENTS: readonly TeamAgentId[] = [
   "claude-api",
   "free",
   "teammate",
+  "custom",
 ];
 export interface SessionBrief {
   days?: number;
@@ -201,6 +204,8 @@ export interface TaskReport {
   /** needs_decision: what the worker wants the planner to decide. */
   question?: string;
   options?: string[];
+  /** needs_decision: a teammate (member name or role) to ask directly instead of the planner. */
+  to?: string;
   /** Improvements the worker proposes; the planner accepts or rejects them. */
   suggestions?: string[];
   /** Reviewer verdict on the reviewed task. */
@@ -209,6 +214,8 @@ export interface TaskReport {
   files: string[];
   notes?: string;
   needsHuman?: { service: string; hint: string };
+  /** Commands the agent's sandbox blocked; Cobble runs allowed ones for it. */
+  runForMe?: string[];
   outputs?: Record<string, string>;
 }
 
@@ -250,6 +257,8 @@ export interface TeamTask {
   delivered?: boolean;
   /** Set when the user cleared this task's gate; sent to the resumed agent. */
   resumeNote?: string;
+  /** How many times Cobble ran blocked commands for this task. */
+  ranForMe?: number;
   /** The planner accepted it although the worker reported failure (check passed). */
   accepted?: boolean;
   /** Agent that started the task before a usage limit moved it to a backup. */
@@ -258,6 +267,8 @@ export interface TeamTask {
   usage?: TeamUsage;
   /** Internal repair usage; included in task totals, attributed separately in breakdowns. */
   debuggerUsage?: { member: string; usage: TeamUsage }[];
+  /** Human approvals for the exact upgrade task/content; never planner supplied. */
+  upgradeGuard?: { pending?: string; approvals?: string[]; refusal?: string };
   /** Production deploy explicitly approved by the user for this task only. */
   approved?: boolean;
   /** Reviewer tasks: the task whose changes are reviewed. */
@@ -267,7 +278,13 @@ export interface TeamTask {
   /** The reviewer task Cobble queued under the team's review policy. */
   autoReview?: string;
   /** Open question for the planner (state needs_decision). */
-  question?: { text: string; options: string[]; delivered: boolean };
+  question?: {
+    text: string;
+    options: string[];
+    delivered: boolean;
+    /** The teammate asked directly; Cobble passes their answer on. */
+    to?: string;
+  };
   /** Number of questions this task has asked (bounded). */
   questions?: number;
   /** `git diff --stat` of the task's changes, bounded. */
@@ -397,8 +414,12 @@ export interface ChatProposal {
   goal: string;
   items?: string[];
   itemRunIds?: Record<string, string>;
-  status: "open" | "started" | "added";
+  /** Explicit source finding for each research proposal item. */
+  researchFindingIds?: Record<string, string>;
+  status: "open" | "started" | "added" | "dismissed";
   runId?: string;
+  /** A fix the user asked for: added to the front of the plan at once. */
+  priority?: boolean;
 }
 
 export interface ControlCard {
@@ -409,6 +430,8 @@ export interface ControlCard {
 
 /** One message in a run's Team Chat. */
 export interface TeamChatMessage {
+  /** PNG captured from the rebuilt app after its desktop check passes. */
+  screenshot?: string;
   member?: string;
   proposal?: ChatProposal;
   control?: ControlCard;
@@ -425,6 +448,10 @@ export interface TeamChatMessage {
   memberName?: string;
   /** Display name of the agent when it isn't obvious, e.g. "Rahul's Codex". */
   agentLabel?: string;
+  /** Cobble's answers: the numbered sources it used. */
+  sources?: { id: string; text: string }[];
+  /** Cobble's answers: how sure it is, 0 to 1. */
+  confidence?: number;
   kind:
     | "control"
     | "proposal"

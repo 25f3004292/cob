@@ -1,3 +1,4 @@
+import { knowledgeSections, projectNotesText, similarWorkText } from "./project-knowledge";
 import { recentResearchContext } from "./research-chat";
 import { promptSizeMessage } from "./prompt-size";
 import { recordUsageTurn } from "./task-runner";
@@ -24,6 +25,7 @@ import {
   type OrchestratorContext,
 } from "./orchestrator-context";
 import { DEFAULT_RETRY_AFTER_MINUTES, MAX_AUTO_RETRIES } from "./budgets";
+import { AREA_NAMES, areaOf, overlapsWith, plannerWorkMap } from "./work-map";
 
 /**
  * True when deploy instructions ask for a production action, ignoring
@@ -99,6 +101,19 @@ export async function plannerTurn(ctx: OrchestratorContext, runId: string) {
           userAnswers,
           ctx.store.sessionBrief(run.teamId),
         );
+  // The planner's first turn knows the project: its notes, the lessons
+  // from earlier runs and similar earlier work.
+  if (run.plannerTurns === 0) {
+    const knowledge = knowledgeSections({
+      notes: projectNotesText(run.workspace),
+      lessons: ctx.store.lessons(run.teamId),
+      rules: ctx.store.rulesText(run.teamId),
+      // The project's data, when the goal mentions one of its datasets.
+      ...(ctx.store.datasetNamesIn(run.teamId, run.goal) ? { data: ctx.store.datasetsSummary(run.teamId) } : {}),
+      similar: similarWorkText(run.goal, ctx.store.runs(run.teamId), (id) => ctx.store.tasks(id), run.id),
+    });
+    if (knowledge) prompt += `\n\n${knowledge}`;
+  }
   if (run.plannerTurns > 0 && !run.plannerSessionId)
     // No session to continue (a new or backup planner): give it the rules,
     // the plan and the published brief before the update.
@@ -109,6 +124,11 @@ export async function plannerTurn(ctx: OrchestratorContext, runId: string) {
       ...ctx.store.projectChatMessages(run.teamId),
       ...ctx.store.chatMessages(runId),
     ]);
+  // Pebble: what everyone else in the team is working on right now.
+  const workMap = ctx.options.teamWork
+    ? plannerWorkMap(ctx.options.teamWork(run.teamId), runId)
+    : "";
+  if (workMap) prompt += `\n\n${workMap}`;
   const known = new Set(tasks.map((t) => t.id));
   const available = new Set(members.map((m) => m.role));
   const wt = ctx.worktrees(run);
@@ -407,6 +427,7 @@ export async function apply(
         kind: "delegate",
         text: `@${ctx.options.agentLabel?.(run.teamId, task.role, agent) ?? agent} ${task.id} (${task.role}): ${task.title}`,
       });
+      pebbleCheck(ctx, run, task);
       return;
     }
     case "accept_task": {
@@ -571,6 +592,45 @@ export async function apply(
       return;
     }
   }
+}
+
+/**
+ * Pebble, the team's manager: warns when a new task duplicates work already
+ * under way anywhere in the team, in Team chat and to the planner.
+ */
+function pebbleCheck(ctx: OrchestratorContext, run: TeamRun, task: TeamTask) {
+  if (!ctx.options.teamWork || task.role === "reviewer" || task.role === "researcher")
+    return;
+  let overlaps;
+  try {
+    overlaps = overlapsWith(
+      { title: task.title, instructions: task.instructions, files: task.files },
+      ctx.options
+        .teamWork(run.teamId)
+        .filter((i) => !(i.runId === run.id && i.taskId === task.id)),
+    );
+  } catch {
+    return;
+  }
+  if (!overlaps.length) return;
+  const list = overlaps
+    .map(({ item, reason }) =>
+      `${item.mine ? (item.runId === run.id ? "your" : "your other run's") : `${item.who}'s`} ${item.taskId} \u201c${item.title.slice(0, 80)}\u201d (${reason})`,
+    )
+    .join("; ");
+  const area = AREA_NAMES[areaOf(task)].toLowerCase();
+  ctx.say(run, {
+    author: "cobble",
+    kind: "drift",
+    taskId: task.id,
+    text: `Pebble: ${task.id} \u201c${task.title.slice(0, 80)}\u201d may duplicate ${list}. The planner was told.`,
+  });
+  ctx.log(run, "pebble", `${task.id} may duplicate ${list}`, task.id);
+  run.pendingNotes.push(
+    `Pebble (the team's manager): your new ${area} task ${task.id} may duplicate work already under way: ${list}. If it does, cancel or narrow ${task.id} (or make it build on that work) before it runs far.`,
+  );
+  run.wakeRequested = true;
+  ctx.store.saveRun(run);
 }
 
 function switchPlanner(

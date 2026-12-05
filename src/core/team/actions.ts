@@ -444,6 +444,9 @@ export function parseTaskReport(
       ...(Array.isArray(value.options)
         ? { options: strings(value.options, 6, 300) }
         : {}),
+      ...(typeof value.to === "string" && /^[\w-]{1,40}$/.test(value.to.trim())
+        ? { to: value.to.trim() }
+        : {}),
       ...(Array.isArray(value.suggestions)
         ? { suggestions: strings(value.suggestions, 8, 500) }
         : {}),
@@ -464,6 +467,9 @@ export function parseTaskReport(
           }
         : {}),
       ...(Object.keys(outputs).length ? { outputs } : {}),
+      ...(Array.isArray(value.runForMe)
+        ? { runForMe: strings(value.runForMe, 4, 400) }
+        : {}),
     };
   } catch {
     return null;

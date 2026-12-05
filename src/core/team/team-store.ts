@@ -1,3 +1,16 @@
+import { gitRevert } from "./keep-or-undo";
+import { knownFlaky, recordFlaky } from "./flaky";
+import { installUpgrades } from "./upgrades";
+import { UpgradeLoop } from "./upgrade-loop";
+import { installResearch } from "../research/topics";
+import { datasets, datasetsText } from "../data-sources/datasets";
+import { installDataSources } from "../data-sources/registry";
+import { installDatasets } from "../data-sources/datasets";
+import { activeRules, addRule, forgetRule, installUserRules, userRulesText } from "./user-rules";
+import { PR_FIX_PREFIX } from "./types";
+import { forgetLesson, installProjectKnowledge, learnLessons, lessonsText, listLessons } from "./project-knowledge";
+import { cleanText, embedNewRows, hybridSearch, installCleanData, searchTeam, type SearchHit } from "./clean-data";
+import { installWorkLedger } from "./work-ledger";
 import {
   DEFAULT_REVIEW_POLICY,
   parseReviewPolicy,
@@ -141,7 +154,22 @@ export class TeamStore {
     return new ProjectResearchLibrary(new ResearchLibrary(this.store), projectId);
   }
 
+  readonly upgrades: UpgradeLoop;
+  /** Called after every message saved to Your chat (notifications listen here). */
+  onProjectChat?: (teamId: string, message: TeamChatMessage) => void;
+
+  /** Tests seen flaky in this project (failed, then passed on a retry). */
+  flakyKnown(teamId: string): Set<string> {
+    return knownFlaky(this.store.db, teamId);
+  }
+
+  noteFlaky(teamId: string, names: readonly string[], place: string): void {
+    if (names.length) recordFlaky(this.store.db, teamId, names, place);
+  }
+
   constructor(private readonly store: Store) {
+    installUpgrades(store.db);
+    this.upgrades = new UpgradeLoop({ db: store.db, transaction: fn => store.transaction(fn), revert: gitRevert, announce: (teamId, text) => { this.projectChat(teamId, { author: "cobble", kind: "message", text }); } });
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS team_members(team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT NOT NULL, agent TEXT NOT NULL, backup TEXT, full_access INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL, PRIMARY KEY(team_id,name));
       CREATE TABLE IF NOT EXISTS team_roles(team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, role TEXT NOT NULL, agent TEXT NOT NULL, PRIMARY KEY(team_id,role));
@@ -159,6 +187,56 @@ export class TeamStore {
       CREATE TABLE IF NOT EXISTS team_inbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES team_runs(id) ON DELETE CASCADE, created_at TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS team_inbox_run ON team_inbox(run_id,seq);
       INSERT OR IGNORE INTO migrations VALUES(6);`);
+    // Readable views and the search index over the team data.
+    installCleanData(store.db);
+    // The work record: requests, plan items and their links.
+    installWorkLedger(store.db);
+    // What the team learned about the project between runs.
+    installProjectKnowledge(store.db);
+    // Your standing rules.
+    installUserRules(store.db);
+    // Data sources and the datasets they bring in.
+    installDataSources(store.db);
+    installDatasets(store.db);
+    // Research topics and findings.
+    installResearch(store.db);
+  }
+
+  /** Lessons agents learned in this project, for the next runs. */
+  learn(teamId: string, lessons: readonly string[], source: string): number {
+    return learnLessons(this.store.db, teamId, lessons, source);
+  }
+  lessons(teamId: string): string {
+    return lessonsText(this.store.db, teamId);
+  }
+  /** Whether a text mentions one of the project's datasets by name. */
+  datasetNamesIn(teamId: string, text: string): boolean {
+    const lower = text.toLowerCase();
+    return datasets(this.store.db, teamId).some((d) => d.name.length >= 3 && lower.includes(d.name.toLowerCase()));
+  }
+  /** The project's datasets in a few lines, for research and planning. */
+  datasetsSummary(teamId: string): string {
+    const list = datasets(this.store.db, teamId);
+    return list.length ? datasetsText(list) : "";
+  }
+  /** Your standing rules for this project. */
+  rules(teamId: string) {
+    return activeRules(this.store.db, teamId);
+  }
+  rulesText(teamId: string): string {
+    return userRulesText(this.store.db, teamId);
+  }
+  addRule(teamId: string, text: string, sourceMessageId?: string) {
+    return addRule(this.store.db, teamId, text, sourceMessageId);
+  }
+  forgetRule(teamId: string, id: string): boolean {
+    return forgetRule(this.store.db, teamId, id);
+  }
+  lessonList(teamId: string) {
+    return listLessons(this.store.db, teamId);
+  }
+  forgetLesson(teamId: string, id: string): boolean {
+    return forgetLesson(this.store.db, teamId, id);
   }
 
   sessionBrief(teamId: string): SessionBrief | null {
@@ -630,7 +708,8 @@ export class TeamStore {
     this.store.transaction(() => {
       if (
         this.runsInState(["running", "needs_human", "paused"]).filter(
-          (r) => r.teamId === teamId,
+          // Pull-request fixes work on their own branch and do not count.
+          (r) => r.teamId === teamId && !r.goal.startsWith(PR_FIX_PREFIX),
         ).length >= maxActive
       )
         throw new Error(
@@ -706,7 +785,17 @@ export class TeamStore {
       .prepare(
         "INSERT INTO team_decisions(id,run_id,created_at,data) VALUES(?,?,?,?)",
       )
-      .run(decision.id, runId, decision.createdAt, JSON.stringify(decision));
+      .run(
+        decision.id,
+        runId,
+        decision.createdAt,
+        JSON.stringify({
+          ...decision,
+          question: cleanText(decision.question),
+          choice: cleanText(decision.choice),
+          why: cleanText(decision.why),
+        }),
+      );
     return decision;
   }
   decisions(runId: string): TeamDecision[] {
@@ -724,7 +813,7 @@ export class TeamStore {
       id: randomUUID(),
       runId,
       kind,
-      message: message.slice(0, 2_000),
+      message: cleanText(message.slice(0, 2_000)),
       ...(taskId ? { taskId } : {}),
       createdAt: new Date().toISOString(),
     };
@@ -748,7 +837,9 @@ export class TeamStore {
       ...message,
       id: randomUUID(),
       runId: "",
-      text: message.text.slice(0, TEAM_STORE_LIMITS.chatText),
+      text: cleanText(message.text.slice(0, TEAM_STORE_LIMITS.chatText), {
+        personal: message.author !== "user",
+      }),
       createdAt: message.createdAt ?? new Date().toISOString(),
     };
     this.store.db
@@ -759,7 +850,24 @@ export class TeamStore {
         "DELETE FROM team_project_chat WHERE team_id=? AND seq <= (SELECT seq FROM team_project_chat WHERE team_id=? ORDER BY seq DESC LIMIT 1 OFFSET ?)",
       )
       .run(teamId, teamId, TEAM_STORE_LIMITS.projectChatPerTeam);
+    try {
+      this.onProjectChat?.(teamId, saved);
+    } catch {
+      /* a listener never stops the chat */
+    }
     return saved;
+  }
+  /** Best matches for a question in this team's chats, decisions, tasks and runs. */
+  search(teamId: string, question: string, limit = 6): SearchHit[] {
+    return searchTeam(this.store.db, teamId, question, limit);
+  }
+  /** Keyword and meaning search together (meaning only with a local embedding model). */
+  searchHybrid(teamId: string, question: string, limit = 6, embed?: (texts: string[]) => Promise<number[][] | null>): Promise<SearchHit[]> {
+    return hybridSearch(this.store.db, teamId, question, embed, limit);
+  }
+  /** Gives new search rows a meaning vector (when a local embedding model is installed). */
+  embedSearchRows(teamId: string, embed: (texts: string[]) => Promise<number[][] | null>): Promise<number> {
+    return embedNewRows(this.store.db, teamId, embed);
   }
   projectChatMessages(teamId: string, limit = 500): TeamChatMessage[] {
     return (
@@ -814,7 +922,9 @@ export class TeamStore {
     const saved: TeamChatMessage = {
       ...message,
       id: randomUUID(),
-      text: message.text.slice(0, TEAM_STORE_LIMITS.chatText),
+      text: cleanText(message.text.slice(0, TEAM_STORE_LIMITS.chatText), {
+        personal: message.author !== "user",
+      }),
       createdAt: message.createdAt ?? new Date().toISOString(),
     };
     this.store.db

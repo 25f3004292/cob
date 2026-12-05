@@ -17,9 +17,11 @@ export function bestAvailableMembers(
     const preference: TeamAgentId[] =
       role === "debugger"
         ? ["free"]
-        : role === "planner" || role === "researcher"
-          ? ["claude", "codex", "gemini", "free"]
-          : ["codex", "claude", "gemini", "free"];
+        : role === "researcher"
+          ? ["gemini", "codex", "claude", "free"]
+          : role === "planner"
+            ? ["claude", "codex", "gemini", "free"]
+            : ["codex", "claude", "gemini", "free"];
     const agent = preference.find((id) => installed.has(id));
     return agent ? [{ name: role + "1", role, agent }] : [];
   });

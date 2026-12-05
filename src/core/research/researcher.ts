@@ -1,6 +1,12 @@
+import { cleanText } from "../team/clean-data";
 import { type ReportLibrary, searchForResearch } from "./library-bridge";
 import { canonicalSourceId, selectSources } from "./sources";
-import { validSummary, type ResearchReader } from "./reader";
+import {
+  freshVerification,
+  validClaim,
+  validSummary,
+  type ResearchReader,
+} from "./reader";
 import type {
   ResearchReport,
   ResearchClaim,
@@ -13,9 +19,12 @@ export async function runResearch(input: {
   projectContext: string;
   library: ReportLibrary;
   reader: ResearchReader;
+  now?: Date;
   search?: (query: string) => Promise<Source[]>;
 }): Promise<ResearchReport> {
   const { question, projectContext, library, reader } = input;
+  const now = input.now ?? new Date();
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid research date");
   let external: Source[] = [];
   try {
     external = await (input.search ?? searchForResearch)(question);
@@ -33,9 +42,19 @@ export async function runResearch(input: {
   for (const source of selected) {
     try {
       let summary = library.getSummary(source.id, reader.model);
-      if (!validSummary(summary, source.id, reader.model)) {
+      if (
+        !validSummary(summary, source.id, reader.model) ||
+        !freshVerification(summary.verifiedAt, now)
+      ) {
         summary = await reader.summarize(source);
         if (!validSummary(summary, source.id, reader.model)) continue;
+        summary = {
+          ...summary,
+          findings: summary.findings.map((s) => cleanText(s)),
+          limitations: summary.limitations.map((s) => cleanText(s)),
+          relevance: cleanText(summary.relevance),
+          verifiedAt: now.toISOString(),
+        };
         library.saveSummary(summary);
       }
       summaries.push(summary);
@@ -49,20 +68,10 @@ export async function runResearch(input: {
     Array.isArray(value)
       ? value
           .slice(0, 30)
-          .filter(
-            (c): c is ResearchClaim =>
-              !!c &&
-              typeof c.text === "string" &&
-              !!c.text.trim() &&
-              c.text.length <= 4000 &&
-              Array.isArray(c.sourceIds) &&
-              c.sourceIds.length > 0 &&
-              c.sourceIds.every(
-                (id: unknown) => typeof id === "string" && allowed.has(id),
-              ),
-          )
+          .filter((c): c is ResearchClaim => validClaim(c, allowed))
           .map((c) => ({
-            text: c.text.trim(),
+            text: cleanText(c.text.trim()),
+            confidence: c.confidence,
             sourceIds: [...new Set(c.sourceIds)],
           }))
       : [];
@@ -83,7 +92,7 @@ export async function runResearch(input: {
       findings = filter(report.findings);
       applications = filter(report.applications);
       openQuestions = filter(report.openQuestions);
-      status = "No supported claims were returned.";
+      status = "No valid claims were returned.";
     } catch {
       status =
         "Sources were summarized, but report generation failed. Retry the question to reuse saved summaries.";
@@ -99,7 +108,7 @@ export async function runResearch(input: {
       ? claims
           .map(
             (c) =>
-              `- ${safe(c.text)} ${c.sourceIds.map((id) => `[${sources.findIndex((s) => s.id === id) + 1}]`).join(" ")}`,
+              `- ${c.sourceIds.length ? "" : "Agent's own reasoning: "}${safe(c.text)} ${c.sourceIds.map((id) => `[${sources.findIndex((s) => s.id === id) + 1}]`).join(" ")} (Confidence: ${Math.round(c.confidence! * 100)}%)`,
           )
           .join("\n")
       : `- ${status}`;
@@ -109,6 +118,9 @@ export async function runResearch(input: {
         `${i + 1}. ${safe(s.title)} - ${s.url.replace(/[\r\n<>]/g, "")}`,
     )
     .join("\n");
-  const text = `Key findings\n${render(findings)}\n\nApplication to this project\n${render(applications)}\n\nOpen questions\n${render(openQuestions)}\n\nSources\n${sourceLines || "No successfully summarized sources."}`;
+  const verification = summaries.length
+    ? `Evidence summarized at: ${summaries.map((s) => s.verifiedAt!).sort()[0]}\n\n`
+    : "";
+  const text = `${verification}Key findings\n${render(findings)}\n\nApplication to this project\n${render(applications)}\n\nOpen questions\n${render(openQuestions)}\n\nSources\n${sourceLines || "No successfully summarized sources."}`;
   return { question, findings, applications, openQuestions, sources, text };
 }

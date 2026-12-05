@@ -54,20 +54,17 @@ export async function runSmoke(
     `window.cobble.action({type:'profile',name:'Aarya',email:''})`,
   );
   await wait('!!document.querySelector(".sidebar")');
-  await wait('!!document.querySelector("textarea[required]")');
+  // The empty state offers "New project", which opens the start-or-import dialog.
+  await wait('Array.from(document.querySelectorAll("button")).some(b => b.innerText.includes("New project"))');
   await wait('document.body.innerText.includes("Detected apps")');
-  assert.equal(
-    await main.webContents.executeJavaScript(
-      'Array.from(document.querySelectorAll("button")).some(b => b.innerText.includes("Choose project folder"))',
-    ),
-    true,
+  await main.webContents.executeJavaScript(
+    'Array.from(document.querySelectorAll("button")).find(b => b.innerText.includes("New project")).click()',
   );
-  assert.equal(
-    await main.webContents.executeJavaScript(
-      'document.querySelector("textarea[required]").checkValidity()',
-    ),
-    false,
+  await wait('!!document.querySelector(".project-setup-dialog")');
+  await main.webContents.executeJavaScript(
+    'Array.from(document.querySelectorAll(".project-setup-dialog button")).find(b => b.innerText.trim() === "Cancel").click()',
   );
+  await wait('!document.querySelector(".project-setup-dialog")');
   const root = join(process.cwd(), ".cobble");
   await mkdir(root, { recursive: true });
   const screenshot = async (win: BrowserWindow, name: string) => {
@@ -465,13 +462,8 @@ ${m.control?.result ?? ""}`),
   await main.webContents.executeJavaScript(
     `document.querySelector('.project-new').focus(); document.querySelector('.project-new').click()`,
   );
-  await wait('!!document.querySelector(".workspace-setup-modal")');
-  assert.equal(
-    await main.webContents.executeJavaScript(
-      `document.querySelector('.workspace-setup-modal textarea[required]').checkValidity()`,
-    ),
-    false,
-  );
+  // The sidebar's + opens the start-or-import project dialog.
+  await wait('!!document.querySelector(".project-setup-dialog")');
   await main.webContents.executeJavaScript(
     `document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`,
   );

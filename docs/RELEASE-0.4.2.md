@@ -1,6 +1,6 @@
 # Cobble 0.4.2 — integrated UI
 
-Windows x64 development build, 27 October 2026. Integrates Vyom's `b94d7c1` UI over the 0.4.1 backend; see [integration details](UI-INTEGRATION-0.4.2.md).
+Windows x64 development build, 27 October 2026. Integrates Vyom's `b94d7c1` UI over the 0.4.1 backend; see [integration details](internal/UI-INTEGRATION-0.4.2.md).
 
 ## Validation
 

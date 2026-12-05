@@ -70,7 +70,10 @@ export function resolveGate(
       if (gate.kind === "approval") {
         if (answer !== "approve")
           throw new Error("Use Approve or Deny for an approval request");
-        task.approved = true;
+        if (task.upgradeGuard?.pending) {
+          task.upgradeGuard.approvals = [...(task.upgradeGuard.approvals ?? []), task.upgradeGuard.pending];
+          task.upgradeGuard.pending = undefined;
+        } else task.approved = true;
       }
       task.state = "queued";
       task.resumeNote = `The user handled this for you: ${gate.message}.${extra ? ` They said: ${extra}.` : ""} Continue the task.`;

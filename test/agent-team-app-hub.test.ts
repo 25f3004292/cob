@@ -87,7 +87,7 @@ function task(runId: string): TeamTask {
   };
 }
 
-test("retry resolves within project, preserves budgets, rejects gates and live owners before writes", async () => {
+test("retry resolves within project, starts the tries over, rejects gates and live owners before writes", async () => {
   const f = fixture();
   try {
     f.run.state = "failed";
@@ -110,9 +110,6 @@ test("retry resolves within project, preserves budgets, rejects gates and live o
     leased = true;
     await assert.rejects(retry(f.team.id, f.run.id), /owns/);
     leased = false;
-    t.attempt = f.run.budget.maxAttempts;
-    f.teamStore.saveTask(t);
-    await assert.rejects(retry(f.team.id, t.id), /budget/);
     t.attempt = 1;
     t.target = "production";
     f.teamStore.saveTask(t);
@@ -129,7 +126,7 @@ test("retry resolves within project, preserves budgets, rejects gates and live o
     assert.deepEqual(resumes, [f.run.id]);
     const persisted = new TeamStore(f.store).tasks(f.run.id)[0];
     assert.equal(persisted.state, "queued");
-    assert.equal(persisted.attempt, 1, "retry cannot reset the attempt budget");
+    assert.equal(persisted.attempt, 0, "a retry you ask for starts the tries over");
     assert.equal(f.teamStore.run(f.run.id)!.state, "paused");
   } finally {
     f.close();

@@ -349,7 +349,8 @@ test("planner done reply stops without running items and sends one digest", asyn
     items: [],
   });
   assert.deepEqual(h.added, []);
-  assert.deepEqual(h.messages, []);
+  assert.equal(h.messages.length, 1);
+  assert.match(h.messages[0]!, /^Everything in the plan is done. Pilot keeps watching until /);
   assert.deepEqual(h.digests, ["nothing_left"]);
 });
 
@@ -373,8 +374,10 @@ test("planner failures preserve their error and send one error digest", async ()
       h.messages,
       auth
         ? []
-        : Array(PILOT_PLANNER_RETRIES).fill(
-            "Planner turn failed; Pilot waits and tries again.",
+        : Array.from(
+            { length: PILOT_PLANNER_RETRIES },
+            // The reason is shown, and the first retries come quickly.
+            (_, i) => `Pilot's planner turn failed (planner failure); Pilot tries again in ${[2, 4, 8][i] ?? 15} minutes.`,
           ),
     );
     assert.deepEqual(h.added, []);
@@ -423,7 +426,7 @@ test("pilot floors minutes left in the prompt and after the planner turn", async
   };
   assert.equal((await runPilot(h.deps)).stoppedReason, "nothing_left");
   assert.deepEqual(h.added, []);
-  assert.deepEqual(h.messages, []);
+  assert.deepEqual(h.messages.filter((m) => !m.startsWith("Everything in the plan is done")), []);
   assert.deepEqual(h.digests, ["nothing_left"]);
 });
 
@@ -440,4 +443,14 @@ test("a planner reply with no usable work is asked again, not read as done", asy
   assert.ok(calls >= 2, "the planner was asked again");
   assert.ok(result.cycles >= 1, "work went ahead after the retry");
   assert.ok(h.messages[0]!.includes("no usable work"));
+});
+
+test("Pilot's chosen items start even when they are longer than the 1,000 characters the backlog reader keeps", async () => {
+  const { pilotItemMatches } = await import("../src/core/team/pilot");
+  const full = "Live preview of the project: " + "x".repeat(1200) + " — done when: tests pass";
+  const asRead = full.slice(0, 1000);
+  assert.equal(pilotItemMatches([full], asRead), true);
+  assert.equal(pilotItemMatches(["Short item — done when: y"], "Short item — done when: y"), true);
+  assert.equal(pilotItemMatches(["Another item entirely — done when: z"], asRead), false);
+  assert.equal(pilotItemMatches(["Short"], "Sho"), false, "short texts need an exact match");
 });

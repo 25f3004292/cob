@@ -1,7 +1,7 @@
 # Cobble 0.4.1 — backend recovery and reliability development build
 
 Built locally on 26 October 2026. Implements the scoped points 4–8 plan in
-`BACKEND-4-8-PLAN.md`; detailed contracts/limits are in `BACKEND-4-8-DELIVERY.md`.
+`internal/BACKEND-4-8-PLAN.md`; detailed contracts/limits are in `internal/BACKEND-4-8-DELIVERY.md`.
 
 ## Local installer
 

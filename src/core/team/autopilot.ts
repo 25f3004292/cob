@@ -25,6 +25,7 @@ import type { AgentAdapter } from "./adapters";
 import { roadmapPrompt } from "./prompts";
 import {
   appendBacklogItems,
+  prependBacklogItems,
   normaliseRoadmapItem,
   parseRoadmapReply,
   validRoadmapCount,
@@ -32,7 +33,10 @@ import {
 } from "./roadmap";
 import type { TeamOrchestrator } from "./orchestrator";
 import type { ApprovalPolicy, TeamBudget, TeamRun } from "./types";
-import { isInside } from "./worktrees";
+import { isInside, Worktrees } from "./worktrees";
+import { runCheck } from "./checks";
+import { autoCheckCommand, AUTO_CHECK } from "./smart-check";
+import type { UpgradeLoop } from "./upgrade-loop";
 
 const exec = promisify(execFile);
 export const AUTOPILOT_BRANCH = "cobble/autopilot";
@@ -62,8 +66,12 @@ export type ItemOutcome =
         | "failed"
         | "skipped";
       message: string;
+      /** A conflict returned for resolving first; not flagged yet. */
+      deferred?: boolean;
     }
-  | { status: "not_done"; message: string };
+  | { status: "not_done"; message: string }
+  /** Waiting for the user to review it ("Hold work for my review"); the item is marked and skipped meanwhile. */
+  | { status: "held"; message: string };
 
 const OPEN = /^(\s*)[-*] \[ \] (.+?)\s*$/;
 
@@ -134,12 +142,23 @@ export class Autopilot {
     private readonly deps: {
       orchestrator: TeamOrchestrator;
       teamStore?: TeamStore;
+      upgradeLoop?: UpgradeLoop;
+      /** Hold work for my review: "hold" keeps a run that is ready to merge waiting for the user. */
+      review?: (teamId: string, run: TeamRun, item: BacklogItem) => Promise<"approved" | "hold"> | "approved" | "hold";
+      checkUpgrade?: (command: string, cwd: string) => Promise<{ passed: boolean; output: string }>;
+      /**
+       * Tries to resolve a finished run's merge conflict with the team branch
+       * (see conflict-fix.ts); true when the run can now be merged.
+       */
+      resolveConflict?: (teamId: string, run: TeamRun) => Promise<boolean>;
       team(teamId: string): Team | null;
       worktreeRoot: string;
       gitBinary?: () => string;
       plannerAdapter?: (teamId: string) => AgentAdapter | null;
     },
   ) {}
+
+  private get upgrades() { return this.deps.upgradeLoop ?? this.deps.teamStore?.upgrades; }
 
   private git(cwd: string, ...args: string[]) {
     return exec(this.deps.gitBinary?.() ?? "git", ["-C", cwd, ...args], {
@@ -317,6 +336,7 @@ export class Autopilot {
     backlogPath: string,
     goal: unknown,
     items: unknown,
+    opts: { front?: boolean } = {},
   ): Promise<{ commit: string; added: string[] }> {
     const cleanGoal = validRoadmapGoal(goal);
     if (!Array.isArray(items) || items.length < 1 || items.length > 15)
@@ -331,7 +351,10 @@ export class Autopilot {
           `Refusing item without "done when": ${String(line)} (${reason})`,
         );
       }
-      return result.item;
+      return /^(?:Proposed by research|Code scan)(?::|$)/i.test(cleanGoal) &&
+        !/^- \[ \] (?:Proposed by research|Code scan):/i.test(result.item)
+        ? result.item.replace(/^- \[ \] /, (lead) => `${lead}${/^Code scan/i.test(cleanGoal) ? "Code scan" : "Proposed by research"}: `)
+        : result.item;
     });
     const added = parseRoadmapReply(normalised.join("\n"), 15).items;
     const rel = validBacklogPath(backlogPath);
@@ -360,7 +383,11 @@ export class Autopilot {
       if (parsed.rejected.length)
         throw new Error(`Refusing item: ${parsed.rejected[0].reason}`);
       try {
-        await writeFile(file, appendBacklogItems(content, added), "utf8");
+        await writeFile(
+          file,
+          (opts.front ? prependBacklogItems : appendBacklogItems)(content, added),
+          "utf8",
+        );
         await this.git(path, "add", "--", rel);
         await this.git(
           path,
@@ -376,6 +403,7 @@ export class Autopilot {
         await this.git(path, "checkout", "--", rel).catch(() => {});
         throw error;
       }
+      for (const item of added) this.upgrades?.planned(teamId, item);
       return { commit: await this.git(path, "rev-parse", "HEAD"), added };
     });
   }
@@ -418,7 +446,7 @@ export class Autopilot {
   }
 
   /** Starts the Agent Team run for one item, building on the autopilot branch. */
-  start(
+  async start(
     teamId: string,
     item: BacklogItem,
     backlogPath: string,
@@ -431,8 +459,12 @@ export class Autopilot {
       shareDependencies?: boolean;
     } = {},
   ): Promise<TeamRun> {
-    const goal = `Backlog item: ${item.text}\n\nThis item comes from ${backlogPath}. Do only this item; other backlog items are handled by later runs. Do not edit ${backlogPath} yourself. Cobble ticks the item when this run is merged.`;
-    return this.deps.orchestrator.startRun(
+    // An earlier attempt at this item that was stopped or failed keeps its
+    // work: the new run starts from it (merged onto the latest team work).
+    const resume = await this.resumeBase(teamId, item).catch(() => undefined);
+    const goal = `Backlog item: ${item.text}\n\nThis item comes from ${backlogPath}. Do only this item; other backlog items are handled by later runs. Do not edit ${backlogPath} yourself. Cobble ticks the item when this run is merged.${resume ? `\n\n${resume.note}` : ""}`;
+    await this.upgrades?.starting(teamId, item.text, this.path(teamId));
+    const run = await this.deps.orchestrator.startRun(
       teamId,
       goal,
       options.budget,
@@ -442,9 +474,62 @@ export class Autopilot {
         detach: options.detach,
         checkCommand: options.checkCommand,
         shareDependencies: options.shareDependencies,
-        baseRef: AUTOPILOT_BRANCH,
+        baseRef: resume?.ref ?? AUTOPILOT_BRANCH,
       },
-    );
+    ).catch(error => {
+      const row = this.upgrades?.find(teamId, item.text);
+      if (row) this.upgrades!.failed(row, String(error));
+      throw error;
+    });
+    this.upgrades?.started(teamId, item.text, run.id);
+    return run;
+  }
+
+  /**
+   * The newest stopped or failed run for the same item with work of its own:
+   * a branch with that work merged onto the team branch, and a note for the
+   * planner on what was already done. Undefined when there is nothing to
+   * reuse or the merge does not apply cleanly.
+   */
+  async resumeBase(teamId: string, item: BacklogItem): Promise<{ ref: string; note: string } | undefined> {
+    const store = this.deps.teamStore;
+    if (!store) return undefined;
+    const head = item.text.slice(0, 200);
+    const earlier = store
+      .runs(teamId)
+      .filter((r) => ["stopped", "failed"].includes(r.state) && r.runBranch && r.goal.startsWith("Backlog item: "))
+      .filter((r) => {
+        const goal = r.goal.slice("Backlog item: ".length).split(/\r?\n\r?\n/)[0]!.trim();
+        return goal === item.text || goal.startsWith(head);
+      })
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (!earlier) return undefined;
+    const { path } = await this.prepare(teamId);
+    const ahead = Number(await this.git(path, "rev-list", "--count", `${AUTOPILOT_BRANCH}..${earlier.runBranch}`).catch(() => "0"));
+    if (!ahead) return undefined;
+    const short = earlier.id.slice(0, 8);
+    const ref = `team-resume/${short}`;
+    const tmp = join(this.deps.worktreeRoot, `resume-${short}-${Date.now().toString(36)}`);
+    try {
+      await this.git(path, "worktree", "add", "-q", "--detach", tmp, AUTOPILOT_BRANCH);
+      try {
+        await this.git(tmp, ...IDENTITY, "merge", "--no-edit", "--no-ff", "-q", earlier.runBranch);
+      } catch {
+        await this.git(tmp, "merge", "--abort").catch(() => undefined);
+        return undefined;
+      }
+      await this.git(tmp, "branch", "-f", ref, "HEAD");
+    } finally {
+      await this.git(path, "worktree", "remove", "--force", tmp).catch(() => this.git(path, "worktree", "prune").catch(() => undefined));
+    }
+    const done = store
+      .tasks(earlier.id)
+      .filter((t) => t.state === "done")
+      .map((t) => `${t.id} ${t.title.slice(0, 100)}`);
+    return {
+      ref,
+      note: `An earlier attempt at this item (run ${short}, ${earlier.state}) already did part of the work, and it is in your starting point${done.length ? `: ${done.join("; ")}` : ""}. Check what is there and continue from it; do not redo or undo it.`,
+    };
   }
 
   async waitForRun(runId: string): Promise<TeamRun> {
@@ -485,6 +570,12 @@ export class Autopilot {
       >;
       waitForRun?: (runId: string) => Promise<TeamRun>;
       onEvent?: (e: AutopilotEvent) => void | Promise<void>;
+      /**
+       * Runs already building backlog items (for example resumed after a
+       * restart): they fill slots and are finished like Autopilot's own, and
+       * their items are never started twice.
+       */
+      adopt?: readonly TeamRun[];
     },
   ): Promise<{
     outcomes: { item: BacklogItem; runId: string; outcome: ItemOutcome }[];
@@ -532,6 +623,25 @@ export class Autopilot {
         failed = true;
       }
     };
+    if (opts.adopt?.length) {
+      const open = await this.serial(() => this.open(teamId, backlogPath));
+      for (const run of opts.adopt) {
+        if (inFlight.size >= opts.parallel) break;
+        if (!run.goal.startsWith("Backlog item: ")) continue;
+        const goal = run.goal.slice("Backlog item: ".length).split(/\r?\n\r?\n/)[0]!.trim();
+        const item = open.find(
+          (i) => !inFlight.has(i.line) && (i.text === goal || (i.text.length >= 200 && goal.startsWith(i.text))) && (!opts.only || opts.only(i)),
+        );
+        if (!item) continue;
+        attempted.add(item.line);
+        await event({ kind: "started", item, run });
+        const waiter = Promise.resolve()
+          .then(() => (opts.waitForRun ?? this.waitForRun.bind(this))(run.id))
+          .then((done) => ({ key: item.line, run: done }));
+        void waiter.catch(() => {});
+        inFlight.set(item.line, { item, waiter });
+      }
+    }
     for (;;) {
       while (!failed && !stoppedReason && inFlight.size < opts.parallel) {
         try {
@@ -601,7 +711,7 @@ export class Autopilot {
         else if (outcome.status === "merged") flagged = 0;
         // A run stopped from outside says nothing about the work, so it does
         // not count; three real failures in a row still pause Autopilot.
-        else if (outcome.status !== "skipped" && ++flagged >= 3)
+        else if (outcome.status !== "skipped" && outcome.status !== "held" && ++flagged >= 3)
           stoppedReason ??= "flagged_twice";
       } catch (error) {
         fail(error);
@@ -618,10 +728,25 @@ export class Autopilot {
     item: BacklogItem,
     backlogPath: string,
   ): Promise<ItemOutcome> {
+    const resolver = this.deps.resolveConflict;
     return this.serial(() =>
-      this.completeItem(teamId, run, item, backlogPath),
-    ).then((outcome) => {
-      if (outcome.status !== "not_done") {
+      this.completeItem(teamId, run, item, backlogPath, !!resolver),
+    )
+      .then(async (outcome) => {
+        if (outcome.status !== "conflict" || !resolver || !outcome.deferred) return outcome;
+        // A conflict with newer work: resolve it in the run's own branch
+        // (minutes, so outside the lock), then merge or set it aside.
+        const resolved = await resolver(teamId, run).catch(() => false);
+        return this.serial(() => this.completeItem(teamId, run, item, backlogPath, false)).then((next) =>
+          resolved && next.status === "merged"
+            ? { ...next, message: `${next.message} (after Cobble resolved a merge conflict)` }
+            : next,
+        );
+      })
+      .then((outcome) => {
+      const upgrade = this.upgrades?.find(teamId, item.text);
+      if (upgrade && outcome.status !== "merged" && outcome.status !== "not_done" && outcome.status !== "held") this.upgrades!.failed(upgrade, outcome.message);
+      if (outcome.status !== "not_done" && outcome.status !== "held") {
         try {
           const merged = outcome.status === "merged";
           this.deps.teamStore?.event(
@@ -634,6 +759,10 @@ export class Autopilot {
         }
       }
       return outcome;
+    }).catch(error => {
+      const upgrade = this.upgrades?.find(teamId, item.text);
+      if (upgrade) this.upgrades!.failed(upgrade, String(error));
+      throw error;
     });
   }
 
@@ -642,7 +771,18 @@ export class Autopilot {
     run: TeamRun,
     item: BacklogItem,
     backlogPath: string,
+    /** A merge conflict is returned (not flagged) so it can be resolved first. */
+    deferConflict = false,
   ): Promise<ItemOutcome> {
+    const loop = this.upgrades;
+    loop?.adopted(teamId, item.text, run.id);
+    const upgrade = loop?.find(teamId, item.text);
+    if (upgrade?.runId === run.id && upgrade.mergeCommit) {
+      await loop!.landed(upgrade, upgrade.mergeCommit, this.path(teamId));
+      return { status: "merged", message: "The upgrade has already landed." };
+    }
+    if (upgrade && upgrade.runId !== run.id) throw new Error("Upgrade run identity does not match");
+    if (upgrade?.status === "failed") return { status: "failed", message: upgrade.failure ?? "Upgrade needs attention." };
     // Only a run the user paused (or that waits for them) stops Autopilot.
     // A run stopped from outside, or one that failed, is flagged and skipped
     // so the rest of the backlog keeps moving.
@@ -682,7 +822,7 @@ export class Autopilot {
         path,
         "rev-list",
         "--count",
-        `${run.baseBranch}..${run.runBranch}`,
+        `${AUTOPILOT_BRANCH}..${run.runBranch}`,
       ),
     );
     let outcome: ItemOutcome;
@@ -707,6 +847,39 @@ export class Autopilot {
         message: `Run ${short} merged into ${AUTOPILOT_BRANCH}`,
       };
 
+    if (upgrade && outcome.status === "merged") {
+      loop!.testing(upgrade);
+      const wt = new Worktrees(run.workspace, this.deps.worktreeRoot, this.deps.gitBinary?.());
+      const candidate = wt.runPath(run.id);
+      const revision = await this.git(candidate, "rev-parse", run.runBranch);
+      if (await this.git(candidate, "rev-parse", "HEAD") !== revision || await this.git(candidate, "status", "--porcelain", "--untracked-files=no")) throw new Error("The candidate workspace does not match its committed revision");
+      const files = (await this.git(candidate, "diff", "--name-only", `${AUTOPILOT_BRANCH}...${run.runBranch}`)).split(/\r?\n/).filter(Boolean);
+      const command = run.checkCommand && run.checkCommand !== AUTO_CHECK ? run.checkCommand : await autoCheckCommand(candidate, files);
+      const linked = command ? await wt.linkDependencies(candidate) : [];
+      let result: { passed: boolean; output: string };
+      try {
+        result = command ? await (this.deps.checkUpgrade ?? runCheck)(command, candidate) : { passed: false, output: "No local check command is available." };
+      } finally {
+        if (linked.length) await wt.unlinkDependencies(candidate);
+      }
+      if (await this.git(candidate, "rev-parse", run.runBranch) !== revision || await this.git(candidate, "rev-parse", "HEAD") !== revision || await this.git(candidate, "status", "--porcelain", "--untracked-files=no")) result = { passed: false, output: "The candidate changed during local checks." };
+      const currentRun = this.deps.orchestrator.snapshot(run.id)?.run;
+      if (currentRun && (currentRun.state !== "done" || currentRun.unmerged?.length)) result = { passed: false, output: "The run stopped or has unfinished work." };
+      if (!loop!.checked(upgrade, [{ name: command ?? "Local checks", passed: result.passed, detail: `Revision ${revision}: ${result.output}` }])) {
+        return this.flag(teamId, item, backlogPath, { status: "check_failed", message: "Local checks failed; the upgrade was not merged." });
+      }
+    }
+
+    // Hold work for my review: a run ready to merge waits for the user's Approve.
+    if (outcome.status === "merged" && this.deps.review && (await this.deps.review(teamId, run, item)) === "hold") {
+      const file = await this.backlogFile(teamId, backlogPath);
+      const content = await readFile(file, "utf8");
+      await writeFile(file, markBacklogItem(content, item, "r", `(waiting for your review of run ${short})`), "utf8");
+      await this.git(path, "add", "--", rel);
+      await this.git(path, ...IDENTITY, "commit", "--no-verify", "-q", "-m", `autopilot: held for review: ${item.text.slice(0, 120)}`);
+      return { status: "held", message: `Run ${short} is ready and waits for your review` };
+    }
+
     // Finding 13: the merge and the backlog tick land in ONE commit, or
     // neither does. The item is located in the merged tree before committing.
     if (outcome.status === "merged") {
@@ -725,6 +898,7 @@ export class Autopilot {
           status: "conflict",
           message: `Run ${short} conflicts with ${AUTOPILOT_BRANCH}; its branch ${run.runBranch} is kept`,
         };
+        if (deferConflict) return { ...outcome, deferred: true };
       }
     }
     if (outcome.status === "merged") {
@@ -746,8 +920,11 @@ export class Autopilot {
           "-m",
           `autopilot: done: ${item.text.slice(0, 120)} (run ${short})`,
         );
+        if (upgrade) await loop!.landed(upgrade, await this.git(path, "rev-parse", "HEAD"), path);
         return outcome;
-      } catch {
+      } catch (error) {
+        if (upgrade && loop!.find(teamId, item.text)?.mergeCommit) throw error;
+        if (upgrade) loop!.failed(upgrade, String(error));
         // The run changed the backlog or something else went wrong: undo the
         // whole merge and flag the item instead of half-applying it.
         await this.git(path, "merge", "--abort").catch(() =>
@@ -759,7 +936,37 @@ export class Autopilot {
         };
       }
     }
+    if (upgrade) loop!.failed(upgrade, outcome.message);
     return this.flag(teamId, item, backlogPath, outcome);
+  }
+
+  /**
+   * Puts an item held for review back to open ("- [ ]"), so it can be merged
+   * after Approve or flagged after Reject. Returns the item's text, or null.
+   */
+  async releaseHeld(teamId: string, backlogPath: string, runId: string): Promise<string | null> {
+    const path = this.path(teamId);
+    const rel = validBacklogPath(backlogPath);
+    const file = await this.backlogFile(teamId, backlogPath);
+    const content = await readFile(file, "utf8");
+    const marker = `(waiting for your review of run ${runId.slice(0, 8)})`;
+    const lines = content.split(/\r?\n/);
+    const index = lines.findIndex((l) => l.startsWith("- [r] ") && l.includes(marker));
+    if (index < 0) return null;
+    const text = lines[index]!.replace(/^- \[r\] /, "").replace(` ${marker}`, "").replace(marker, "").trim();
+    lines[index] = `- [ ] ${text}`;
+    const newline = content.includes("\r\n") ? "\r\n" : "\n";
+    await writeFile(file, lines.join(newline), "utf8");
+    await this.git(path, "add", "--", rel);
+    await this.git(path, ...IDENTITY, "commit", "--no-verify", "-q", "-m", `autopilot: review answered: ${text.slice(0, 120)}`);
+    return text;
+  }
+
+  /** Flags an open item "- [!]" with a reason (for example a rejected review). */
+  async flagItem(teamId: string, backlogPath: string, itemText: string, message: string): Promise<void> {
+    const item = (await this.open(teamId, backlogPath)).find((i) => i.text === itemText);
+    if (!item) throw new Error("That plan item is not open.");
+    await this.flag(teamId, item, backlogPath, { status: "skipped", message });
   }
 
   /** Marks the item "- [!]" with the reason, in one commit, and returns the outcome. */

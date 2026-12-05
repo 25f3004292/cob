@@ -1,4 +1,5 @@
 /** Prompt builders for the planner and workers. All output is bounded. */
+import { AUTO_CHECK } from "./smart-check";
 import type { Team } from "../../shared/types";
 import { CONTEXT_LIMITS, compactStateTable, wakeNotes } from "./context-diet";
 import { sessionBriefText } from "./session-brief";
@@ -116,6 +117,13 @@ export function userDecisionsText(answers: readonly UserAnswer[]) {
   );
 }
 
+/** How a run's check is described to agents. */
+function checkWords(command: string): string {
+  return command === AUTO_CHECK
+    ? "the project's typecheck and the tests related to the files changed"
+    : `\`${command}\``;
+}
+
 export function plannerStartPrompt(
   team: Team,
   run: TeamRun,
@@ -138,7 +146,7 @@ ${sessionBriefText(sessionBrief)}
 ${memberList(members, run)}
 
 ## Budget
-${run.budget.maxTasks} tasks, ${run.budget.maxPlannerTurns} planner turns.${run.checkCommand ? `\nCobble runs \`${run.checkCommand}\` on every task's changes and reports pass/fail to you.` : ""}
+${run.budget.maxTasks} tasks, ${run.budget.maxPlannerTurns} planner turns.${run.checkCommand ? `\nCobble runs ${checkWords(run.checkCommand)} on every task's changes and reports pass/fail to you.` : ""}
 
 ## Goal from the user
 ${clip(run.goal, 4_000)}
@@ -223,6 +231,8 @@ ${
     .map((t) =>
       delta && t.question!.delivered
         ? `- ${t.id} still waiting for your answer`
+        : t.question!.to
+          ? `- ${t.id} asked ${t.question!.to} directly; Cobble passes the answer on (no action needed)`
         : `- ${t.id} (${t.role}/${t.agent}) asks: ${t.question!.text}${t.question!.options.length ? `\n  Options: ${t.question!.options.join(" | ")}` : ""}`,
     )
     .join("\n") || "(none)"
@@ -288,6 +298,8 @@ export function workerPrompt(
   note?: string,
   review?: { task: TeamTask; diff?: string },
   answers: readonly UserAnswer[] = [],
+  /** Teammates this worker may ask directly (name, role, agent). */
+  peers: readonly { name: string; role: string; agent: string }[] = [],
 ) {
   const fullAccess =
     task.member && run.fullAccessMembers
@@ -326,10 +338,11 @@ The architecture brief below. Look for missing contracts, risky or costly choice
 - Stay inside the team plan. Do not add features that are not asked for. Put ideas in "suggestions" instead.${
     run.checkCommand
       ? `
-- Cobble itself runs \`${run.checkCommand}\` on your changes after you stop; that result decides. Report "done" when your change is complete and the tests you added or touched pass. If tests unrelated to your change fail in your environment (sandbox limits, timeouts, file locks), still report "done" and mention them in "notes"; report "failed" only when your own change does not work.`
+- Cobble itself runs ${checkWords(run.checkCommand)} on your changes after you stop; that result decides. Report "done" when your change is complete and the tests you added or touched pass. If tests unrelated to your change fail in your environment (sandbox limits, timeouts, file locks), still report "done" and mention them in "notes"; report "failed" only when your own change does not work.`
       : ""
   }
-- If you hit a decision the brief and task do not answer and a wrong guess would be costly, stop and report "needs_decision" with a clear question and options. The planner will answer and you will be resumed. For small choices, decide yourself and mention it in "notes".
+- If your sandbox blocks a command you need to verify your work (a build, the desktop app, the tests, a Git index change such as git rm --cached), do not ask the user: report "needs_human" with "runForMe" listing the exact commands (the project's own npm scripts, test runners, typecheck or git index commands; no shell symbols). Cobble runs them in this worktree outside the sandbox and resumes you with their results.
+- If you hit a decision the brief and task do not answer and a wrong guess would be costly, stop and report "needs_decision" with a clear question and options. The planner will answer and you will be resumed. To ask a teammate who knows better instead (for example the reviewer about a code-quality choice, or the researcher about a library), also set "to" to their name${peers.length ? ` (${peers.map((p) => `${p.name}: ${p.role}`).join(", ")})` : ""}; Cobble asks them and resumes you with their answer. For small choices, decide yourself and mention it in "notes".
 ${
   run.shareDependencies
     ? `- node_modules here is SHARED with the user's own checkout. Never run npm/yarn/pnpm install, update, uninstall or ci, and never edit node_modules. If you need a new dependency, report "needs_decision".
@@ -348,8 +361,8 @@ ${
   }
 - ${readOnly ? "Do not write any files. End your reply with a fenced \`\`\`cobble-report block containing this JSON" : `Before you stop, write \`${REPORT_FILE}\` with this JSON (or end your reply with a fenced \`\`\`cobble-report block)`}:
   {"status":"done|failed|needs_decision|needs_human","summary":"...","files":["..."],"notes":"...",
-   "question":"(needs_decision only)","options":["..."],"suggestions":["..."],${reviewer ? '"verdict":"approve|changes",' : ""}
-   "needsHuman":{"service":"...","hint":"command to run"},"outputs":{"url":"..."}}
+   "question":"(needs_decision only)","options":["..."],"to":"(optional: a teammate's name to ask directly)","suggestions":["..."],${reviewer ? '"verdict":"approve|changes",' : ""}
+   "needsHuman":{"service":"...","hint":"command to run"},"runForMe":["npm run build"],"outputs":{"url":"..."}}
 
 ## Project decisions from the user
 ${userDecisionsText(answers)}

@@ -166,6 +166,17 @@ test("corrupt, foreign-device and executable-schema backups never produce a reco
       /schema/,
     );
     await assert.rejects(access(target));
+    // A view with Cobble's name but different contents is rejected too.
+    store.db.exec("DROP TRIGGER malicious");
+    store.db.exec("DROP VIEW IF EXISTS v_runs");
+    store.db.exec("CREATE VIEW v_runs AS SELECT * FROM settings");
+    const viewArchive = join(directory, "view");
+    await createDatabaseBackup(store, viewArchive, secrets);
+    await assert.rejects(
+      restoreDatabaseCopy(viewArchive, target, secrets),
+      /schema/,
+    );
+    await assert.rejects(access(target));
     await assert.rejects(
       createDatabaseBackup(store, join(directory, "plaintext-key"), {
         protect: (v) => v,

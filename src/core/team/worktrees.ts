@@ -41,6 +41,19 @@ export function isSecretPath(path: string) {
   return SECRET_PATHS.some((p) => p.test(clean));
 }
 
+const CONFIG_DOT_DIRS = new Set([".github", ".gitlab", ".husky", ".devcontainer", ".vscode", ".storybook", ".changeset", ".circleci", ".config", ".cargo", ".mvn", ".yarn"]);
+/**
+ * An agent's scratch file: inside a new top-level dot folder (not in the
+ * base, not a known config folder) or an archive. Agents use these for
+ * comparisons and copies; they never belong in the branch.
+ */
+export function isScratchPath(path: string, topInBase: ReadonlySet<string> = new Set()): boolean {
+  const clean = path.replaceAll("\\", "/");
+  const top = clean.split("/")[0]!;
+  if (/\.(zip|tar|tgz|gz|7z|rar)$/i.test(clean) && !topInBase.has(top)) return true;
+  return top.startsWith(".") && clean.includes("/") && !CONFIG_DOT_DIRS.has(top) && !topInBase.has(top);
+}
+
 export function normalizePath(path: string) {
   const full = resolve(path).replaceAll("\\", "/");
   return process.platform === "win32" ? full.toLowerCase() : full;
@@ -80,6 +93,7 @@ export class Worktrees {
     private readonly repo: string,
     private readonly root: string,
     private readonly git = "git",
+    private readonly beforeMerge?: (taskId: string) => Promise<string | null>,
   ) {}
 
   private async run(cwd: string, ...args: string[]) {
@@ -340,7 +354,15 @@ export class Worktrees {
     )
       .split(/\r?\n/)
       .filter(Boolean);
-    const blocked = stagedNames.filter(isSecretPath);
+    // Secrets are never committed; nor are an agent's scratch copies (a new
+    // top-level dot folder such as .validation-base, or an archive), which
+    // stay in the worktree for the agent but out of the branch.
+    const topInBase = new Set(
+      (await this.pinned(gitDir, path, "ls-tree", "--name-only", base).catch(() => ""))
+        .split(/\r?\n/)
+        .filter(Boolean),
+    );
+    const blocked = stagedNames.filter((name) => isSecretPath(name) || isScratchPath(name, topInBase));
     for (const file of blocked)
       await this.pinned(
         gitDir,
@@ -372,6 +394,19 @@ export class Worktrees {
       `${base}..HEAD`,
     );
     return { changes: parseNameStatus(status), blocked };
+  }
+
+  /** Complete committed evidence for upgrade policy. Fail closed if Git cannot provide it. */
+  async upgradeEvidence(path: string, base: string, ref = "HEAD"): Promise<{ paths: string[]; diff: string }> {
+    // Keep raw output: trimming would alter whitespace in names and approved content.
+    const read = async (...args: string[]) => (await exec(this.git, ["-C", path, ...args], {
+      windowsHide: true,
+      timeout: 60_000,
+      maxBuffer: 4_000_000,
+    })).stdout;
+    const status = await read("diff", "--name-only", "-z", "--no-renames", `${base}..${ref}`, "--");
+    const diff = await read("diff", "--no-ext-diff", "--no-textconv", "--no-renames", `${base}..${ref}`, "--");
+    return { paths: status.split("\0").filter(Boolean), diff };
   }
 
   /** Bounded diff for the reviewer; unavailable revisions yield no diff. */
@@ -420,6 +455,8 @@ export class Worktrees {
     runId: string,
     taskId: string,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const refusal = await this.beforeMerge?.(taskId);
+    if (refusal) return { ok: false, reason: refusal };
     const path = this.runPath(runId);
     try {
       await this.run(

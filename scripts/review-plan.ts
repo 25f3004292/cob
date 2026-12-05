@@ -11,7 +11,7 @@ import type { Partition } from "../evaluation/types";
 const [command, ...args] = process.argv.slice(2);
 if (!["prepare", "compare", "adjudicate"].includes(command))
   throw new Error(
-    "Use prepare, compare or adjudicate. See docs/INDEPENDENT-REVIEW-WORKFLOW.md.",
+    "Use prepare, compare or adjudicate. See docs/internal/INDEPENDENT-REVIEW-WORKFLOW.md.",
   );
 const options = new Map<string, string>();
 let allowHeldout = false;

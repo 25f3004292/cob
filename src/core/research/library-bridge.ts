@@ -1,3 +1,4 @@
+import { cleanText } from "../team/clean-data";
 import { ResearchLibrary } from "./library";
 import { searchSources as searchProviders } from "./clients";
 import { canonicalSourceId, selectSources } from "./sources";
@@ -17,7 +18,11 @@ export interface ReportLibrary {
   saveSummary(summary: SourceSummary): void;
 }
 
-const ORIGINS: readonly SourceOrigin[] = ["arxiv", "openalex", "semantic-scholar"];
+const ORIGINS: readonly SourceOrigin[] = [
+  "arxiv",
+  "openalex",
+  "semantic-scholar",
+];
 
 /** A library source as the reader sees it (stable id from its DOI or URL). */
 export function toReportSource(source: LibrarySource): Source {
@@ -101,7 +106,15 @@ export class ProjectResearchLibrary implements ReportLibrary {
     this.library.setSummary(
       this.projectId,
       entry.id,
-      JSON.stringify({ tag: SUMMARY_TAG, summary }),
+      JSON.stringify({
+        tag: SUMMARY_TAG,
+        summary: {
+          ...summary,
+          findings: summary.findings.map((s) => cleanText(s)),
+          limitations: summary.limitations.map((s) => cleanText(s)),
+          relevance: cleanText(summary.relevance),
+        },
+      }),
     );
   }
 
@@ -114,5 +127,7 @@ export class ProjectResearchLibrary implements ReportLibrary {
 
 /** Search the free providers (arXiv, OpenAlex, Semantic Scholar) for the researcher. */
 export async function searchForResearch(query: string): Promise<Source[]> {
-  return (await searchProviders(query, { limit: 10 })).sources.map(toReportSource);
+  return (await searchProviders(query, { limit: 10 })).sources.map(
+    toReportSource,
+  );
 }

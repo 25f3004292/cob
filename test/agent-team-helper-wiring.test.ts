@@ -54,7 +54,7 @@ function pilotDeps(helper?: HelperRunner) {
       now += 43_200_000;
       return { stoppedReason: "empty" };
     },
-    ...(helper ? { helper } : {}),
+    ...(helper ? { helper: () => helper } : {}),
   };
   return { deps, messages, added };
 }
@@ -163,4 +163,78 @@ test("helpers are off by default; on uses the default model; off turns them off"
       /* Windows locks */
     }
   }
+});
+
+test("Pilot waits when the plan is done and carries on when a new priority arrives", async () => {
+  const { PILOT_STANDBY_MS } = await import("../src/core/team/pilot");
+  let now = 0;
+  let priority = "first goal";
+  let plannerCalls = 0;
+  let proposed = 0;
+  let sleeps = 0;
+  const messages: string[] = [];
+  const planDone: string[] = [];
+  const added: string[][] = [];
+  const brief = () => ({ days: 1, agents: [], priority, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() });
+  const deps: PilotDeps = {
+    now: () => now,
+    brief,
+    planner: () => ({
+      id: "claude",
+      detect: async () => ({ agent: "claude", installed: true }),
+      run: async (input) => {
+        plannerCalls++;
+        // Done until the user sets a new priority; then one more item.
+        return {
+          exitCode: 0,
+          durationMs: 0,
+          finalText: input.prompt.includes("dark mode") && !(proposed++)
+            ? block([{ item: "- [ ] Dark mode — done when: test passes in test/dark.test.ts", role: "coder", minutes: 1, label: "UI: dark mode" }])
+            : "```cobble-pilot\n" + JSON.stringify({ done: true, items: [] }) + "\n```",
+        };
+      },
+    }),
+    cwd: "fake",
+    roles: ["coder"],
+    context: async () => ({ planText: "plan", digest: "digest", questions: [] }),
+    readBacklog: async () => "",
+    addItems: async (_goal, items) => void added.push(items),
+    notify: async (s) => void messages.push(s),
+    onPlanDone: (s) => void planDone.push(s),
+    keepWaiting: true,
+    sendDigest: async () => {},
+    spentUsd: () => 0,
+    shouldStop: () => false,
+    sleep: async (ms) => {
+      sleeps++;
+      now += ms;
+      // While Pilot waits, the user says "priority: dark mode" in the chat.
+      if (sleeps === 3) priority = "dark mode";
+    },
+    runItems: async () => ({ stoppedReason: "empty" }),
+  };
+  const result = await runPilot(deps);
+  assert.equal(added.length, 1, "the new priority's item was planned and run");
+  assert.match(added[0]![0]!, /Dark mode/);
+  assert.equal(planDone.length, 2, "told once when done, once more after the new work");
+  assert.match(planDone[0]!, /Everything in the plan is done/);
+  // Waiting never calls the planner: one call before, one after the priority, one at the end.
+  assert.equal(plannerCalls, 3);
+  assert.ok(sleeps >= 3);
+  assert.equal(result.stoppedReason, "nothing_left");
+  assert.ok(now >= 86_400_000 - PILOT_STANDBY_MS, "it kept waiting until the end date");
+});
+
+test("without keepWaiting, Pilot stops when the plan is done (scripts and tests)", async () => {
+  const done: string[] = [];
+  const h = pilotDeps();
+  h.deps.planner = () => ({
+    id: "codex",
+    detect: async () => ({ agent: "codex", installed: true }),
+    run: async () => ({ exitCode: 0, durationMs: 0, finalText: "```cobble-pilot\n" + JSON.stringify({ done: true, items: [] }) + "\n```" }),
+  });
+  h.deps.onPlanDone = (s) => void done.push(s);
+  const result = await runPilot(h.deps);
+  assert.equal(result.stoppedReason, "nothing_left");
+  assert.equal(done.length, 1);
 });

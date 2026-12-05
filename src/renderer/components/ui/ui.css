@@ -1254,3 +1254,203 @@
     animation: none;
   }
 }
+
+/* ---------- Cobble's reply while it is being written ---------- */
+
+.ui-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.6;
+  animation: ui-blink 1s steps(2, start) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-caret {
+    animation: none;
+  }
+}
+
+/* ---------- Keep building switch ---------- */
+
+.ui-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ui-keep {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ui-update {
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--border-focus);
+  border-radius: 16px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ui-update:hover {
+  border-color: var(--border-hover);
+}
+.ui-update:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.ui-keep:hover:not(:disabled) {
+  border-color: var(--border-hover);
+}
+
+.ui-keep:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.ui-keep-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-hover);
+}
+
+.ui-keep.on {
+  border-color: #2f9e5b;
+}
+
+.ui-keep.on .ui-keep-dot {
+  background: #2f9e5b;
+  box-shadow: 0 0 0 3px rgba(47, 158, 91, 0.2);
+}
+
+.ui-keep:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* ---------- Sources under Cobble's answers ---------- */
+
+.ui-sources {
+  margin-top: 6px;
+  font-size: 0.85em;
+  color: var(--text-muted, var(--text));
+  opacity: 0.85;
+}
+
+.ui-sources summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.ui-sources summary::-webkit-details-marker {
+  display: none;
+}
+
+.ui-sources summary::before {
+  content: "\25B8  ";
+}
+
+.ui-sources[open] summary::before {
+  content: "\25BE  ";
+}
+
+.ui-sources ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.ui-sources li {
+  margin: 2px 0;
+}
+
+.ui-request {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--card-bg);
+}
+.ui-request-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-hover);
+}
+.ui-request-building .ui-request-dot,
+.ui-request-checking .ui-request-dot {
+  background: var(--accent);
+}
+.ui-request-in_app .ui-request-dot,
+.ui-request-merged .ui-request-dot {
+  background: #2f9e5b;
+}
+.ui-request-attention .ui-request-dot,
+.ui-request-waiting .ui-request-dot {
+  background: #d08a1c;
+}
+
+.agents-settings fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.agents-settings-list {
+  list-style: none;
+  padding: 0;
+}
+.agents-settings-list li {
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.agents-settings pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.agents-settings dd {
+  margin: 0 0 8px;
+}
+.agents-settings form {
+  display: grid;
+  gap: 10px;
+}
+.agents-settings label {
+  display: grid;
+  gap: 4px;
+}
+
+.research-panel { scroll-margin-top: 24px; }
+.research-topics, .research-finding ul { padding-left: 22px; }
+.research-finding { border-top: 1px solid var(--border); padding: 16px 0; overflow-wrap: anywhere; }
+.research-finding > span { margin-right: 12px; font-weight: 600; }
+.research-finding h4 { margin-bottom: 6px; }
+.research-actions { display: flex; gap: 8px; }
+
+.build-plan li[aria-current="true"], #build-plan-selection:focus { outline: 2px solid currentColor; outline-offset: 4px; }

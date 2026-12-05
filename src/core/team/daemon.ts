@@ -41,6 +41,7 @@ export class TeamDaemon {
   private replacedId?: string;
   private lastTick?: number;
   private lastRestore = -Infinity;
+  private lastRetention = -Infinity;
   private started = false;
   private stopped = false;
 
@@ -55,6 +56,7 @@ export class TeamDaemon {
       tickMs?: number;
       digest?: { everyMs: number; send: () => Promise<void> | void };
       log?: (line: string) => void;
+      retention?: () => void;
     },
   ) {
     this.id = o.orchestrator.ownerId;
@@ -152,6 +154,18 @@ export class TeamDaemon {
           // Lock-release failures must not escape the heartbeat loop.
         });
         return;
+      }
+      if (this.o.retention && now - this.lastRetention >= 86_400_000) {
+        this.lastRetention = now;
+        try {
+          this.o.retention();
+        } catch (error) {
+          try {
+            this.o.log?.(`Cobble data retention failed: ${String(error)}`);
+          } catch {
+            /* Logging failures must not interrupt orchestration. */
+          }
+        }
       }
       this.o.orchestrator.keepLeases();
       if (gap > DAEMON_STALE_MS) {

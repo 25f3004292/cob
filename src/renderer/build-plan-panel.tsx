@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { researchPlanItemTarget } from "./research-panel";
 import type { BuildPlanItem, BuildPlanView } from "../core/team/build-plan";
 
 /** The build plan from the backlog, kept current while Autopilot works. */
@@ -6,10 +7,12 @@ export function BuildPlanPanel({
   load,
   subscribe,
   initial,
+  selectedPlanItemId,
 }: {
   load?: () => Promise<BuildPlanView>;
   subscribe?: (refresh: () => void) => () => void;
   initial?: BuildPlanView;
+  selectedPlanItemId?: string;
 }) {
   const [view, setView] = useState<BuildPlanView | undefined>(initial);
   const [error, setError] = useState("");
@@ -41,12 +44,35 @@ export function BuildPlanPanel({
     { key: "claude", title: "Waiting for Claude", tone: "is-claude" },
     { key: "done", title: "Done", tone: "is-done" },
   ];
+  const selectedExists =
+    !!selectedPlanItemId &&
+    !!view &&
+    groups.some(({ key }) =>
+      (view[key] as BuildPlanItem[]).some(
+        (item) => item.id === selectedPlanItemId,
+      ),
+    );
+  useEffect(() => {
+    if (!selectedPlanItemId) return;
+    const target = document.getElementById(
+      selectedExists
+        ? researchPlanItemTarget(selectedPlanItemId)
+        : "build-plan-selection",
+    );
+    target?.scrollIntoView({ block: "center", behavior: "smooth" });
+    target?.focus({ preventScroll: true });
+  }, [selectedPlanItemId, selectedExists, view]);
   const total = view
     ? groups.reduce((n, g) => n + (view[g.key] as BuildPlanItem[]).length, 0)
     : 0;
   return (
     <section className="panel build-plan">
       <h2>Build plan</h2>
+      {selectedPlanItemId && view && !selectedExists && (
+        <p id="build-plan-selection" tabIndex={-1} role="status">
+          This item is no longer in the current build plan.
+        </p>
+      )}
       <p className="small">
         {view
           ? `${view.done.length} of ${total} done · updates on its own from ${view.source}`
@@ -71,11 +97,21 @@ export function BuildPlanPanel({
             return (
               <div key={key} className={`build-plan-group ${tone}`}>
                 <h3>
-                  {title} <span className="build-plan-count">{items.length}</span>
+                  {title}{" "}
+                  <span className="build-plan-count">{items.length}</span>
                 </h3>
                 <ul>
                   {items.map((item, index) => (
-                    <li key={index}>
+                    <li
+                      key={item.id ?? index}
+                      id={item.id ? researchPlanItemTarget(item.id) : undefined}
+                      tabIndex={item.id ? -1 : undefined}
+                      aria-current={
+                        item.id && item.id === selectedPlanItemId
+                          ? "true"
+                          : undefined
+                      }
+                    >
                       <span>{item.label}</span>
                       {item.note && (
                         <span className="build-plan-note">{item.note}</span>

@@ -75,7 +75,7 @@ test("research persists cited reports, drops unsupported claims, caches reads, a
         },
         writeReport: async ({ sources }: { sources: Source[] }) => ({
           findings: [
-            { text: "Supported evidence", sourceIds: [sources[0]!.id] },
+            { text: "Supported evidence", sourceIds: [sources[0]!.id], confidence: 0.9 },
             { text: "UNCITED", sourceIds: [] },
             { text: "INVALID", sourceIds: ["unknown"] },
           ],

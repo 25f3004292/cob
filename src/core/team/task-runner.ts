@@ -1,6 +1,11 @@
+import { runCheckWithRetry } from "./flaky";
+import { RUN_FOR_ME_LIMITS, commandsIn, runForMeNote, sortRunForMe } from "./run-for-me";
+import { knowledgeSections, lessonCandidates, projectNotesText } from "./project-knowledge";
 import { promptSizeMessage } from "./prompt-size";
 import { assess } from "../engine";
+import { guardUpgradeTask, isUpgradeRun } from "./upgrade-execution";
 import { runCheck } from "./checks";
+import { AUTO_CHECK, autoCheckCommand } from "./smart-check";
 import { decideReview, type ReviewDecision } from "./review-policy";
 import { apply } from "./planner-turn";
 import { condenseAgentText } from "./helper-presentations";
@@ -39,6 +44,14 @@ export async function runTask(
     });
     ctx.store.saveTask(current);
     task = current;
+    // What the worker found out the hard way is kept for later runs.
+    const notes = current.report?.notes;
+    if (notes)
+      try {
+        ctx.store.learn(run.teamId, lessonCandidates(notes), `${run.id.slice(0, 8)} ${current.id}`);
+      } catch {
+        /* Learning never blocks a task. */
+      }
   };
   try {
     if (!team)
@@ -46,6 +59,7 @@ export async function runTask(
         state: "failed",
         error: "The team is no longer available",
       });
+    if (guardUpgradeTask(ctx, run, task)) return;
     const resuming = !!task.resumeNote;
     const writing = WRITING_ROLES.has(task.role);
     const wt = ctx.worktrees(run);
@@ -99,14 +113,22 @@ export async function runTask(
               reviewTarget.branch ?? run.runBranch,
             )
           : undefined;
-      const prompt = workerPrompt(
-        team,
-        current,
-        task,
-        note,
-        reviewTarget ? { task: reviewTarget, diff } : undefined,
-        ctx.store.decisionsFromUser(run.teamId),
-      );
+      const knowledge = knowledgeSections({
+        notes: projectNotesText(run.workspace),
+        lessons: ctx.store.lessons(run.teamId),
+        rules: ctx.store.rulesText(run.teamId),
+        ...(task.role === "researcher" ? { data: ctx.store.datasetsSummary(run.teamId) } : {}),
+      });
+      const prompt =
+        workerPrompt(
+          team,
+          current,
+          task,
+          note,
+          reviewTarget ? { task: reviewTarget, diff } : undefined,
+          ctx.store.decisionsFromUser(run.teamId),
+          askablePeers(ctx, run.teamId, task),
+        ) + (knowledge ? `\n\n${knowledge}` : "");
       ctx.log(
         run,
         "prompt",
@@ -185,13 +207,17 @@ export async function runTask(
           `${task.id}: ${task.title}`.slice(0, 200),
           task.branch,
         );
+        if (isUpgradeRun(run)) {
+          const evidence = await wt.upgradeEvidence(cwd, base);
+          if (guardUpgradeTask(ctx, run, task, evidence)) throw new Error("Upgrade is waiting for your decision.");
+        }
         const assessment = assess(team, changes);
         patch.drift = {
           ...(blocked.length > 0 ? { blocked: blocked.slice(0, 50) } : {}),
           classification: assessment.classification,
           alert: assessment.alert || blocked.length > 0,
           explanation: blocked.length
-            ? `Cobble refused to commit secret-looking files (${blocked.slice(0, 5).join(", ")}); they stay uncommitted in the task worktree. ${assessment.explanation}`
+            ? `Cobble refused to commit secret-looking or scratch files (${blocked.slice(0, 5).join(", ")}); they stay uncommitted in the task worktree. ${assessment.explanation}`
             : assessment.explanation,
           paths: changes.map((c) => c.path).slice(0, 200),
         };
@@ -199,7 +225,7 @@ export async function runTask(
           ctx.log(
             run,
             "drift",
-            `${task.id}: not committed (secret-looking): ${blocked.slice(0, 5).join(", ")}`,
+            `${task.id}: not committed (secret-looking or scratch): ${blocked.slice(0, 5).join(", ")}`,
             task.id,
           );
         if (assessment.alert) {
@@ -221,19 +247,40 @@ export async function runTask(
         return changes;
       };
       const changes = await refreshEvidence();
-      if (run.checkCommand && changes.length && !controller.signal.aborted) {
+      // The automatic check works out typecheck and related tests per task.
+      let checkCommand = run.checkCommand;
+      let linkedForCheck: string[] = [];
+      if (checkCommand === AUTO_CHECK) {
+        checkCommand = changes.length
+          ? await autoCheckCommand(cwd, changes.map((c) => c.path)).catch(() => undefined)
+          : undefined;
+        // The check needs the project's dependencies; they are linked only
+        // for the check and removed again right after.
+        if (checkCommand && !run.shareDependencies)
+          linkedForCheck = await wt.linkDependencies(cwd).catch(() => []);
+      }
+      try {
+      // Checks retry once on a few failing tests, so machine load never fails
+      // a task; tests that pass on the retry are recorded as flaky.
+      const checkTask = async (command: string, dir: string) => {
+        const result = await runCheckWithRetry(command, dir, {
+          signal: controller.signal,
+          known: ctx.store.flakyKnown(run.teamId),
+        });
+        if (result.flaky?.length) {
+          ctx.store.noteFlaky(run.teamId, result.flaky, `${run.id.slice(0, 8)} ${task.id}`);
+          ctx.log(run, "check", `${task.id}: passed on a retry; flaky: ${result.flaky.join("; ")}`, task.id);
+        }
+        return result;
+      };
+      if (checkCommand && changes.length && !controller.signal.aborted) {
         ctx.log(
           run,
           "check",
-          `${task.id}: running \`${run.checkCommand}\``,
+          `${task.id}: running \`${checkCommand}\``,
           task.id,
         );
-        let check = await runCheck(
-          run.checkCommand,
-          cwd,
-          undefined,
-          controller.signal,
-        );
+        let check = await checkTask(checkCommand, cwd);
         if (!check.passed)
           ctx.log(
             run,
@@ -272,7 +319,7 @@ export async function runTask(
                 prompt: [
                   `Repair the failing check for task ${task.id}: ${task.title.slice(0, 500)}.`,
                   "Make only the minimal fix in this worktree using file tools. Do not change task reports or weaken checks. Cobble will rerun the check.",
-                  `Check: ${run.checkCommand.slice(0, 2000)}`,
+                  `Check: ${checkCommand.slice(0, 2000)}`,
                   `Failing output:\n${check.output.slice(0, 2000)}\n${check.output.slice(-4000)}`,
                   `Current task diff:\n${diff}`,
                 ].join("\n\n"),
@@ -330,12 +377,7 @@ export async function runTask(
             if (controller.signal.aborted) break;
             await refreshEvidence();
             if (controller.signal.aborted) break;
-            check = await runCheck(
-              run.checkCommand,
-              cwd,
-              undefined,
-              controller.signal,
-            );
+            check = await checkTask(checkCommand, cwd);
             ctx.log(
               run,
               "check",
@@ -353,7 +395,7 @@ export async function runTask(
           }
           if (repaired && !controller.signal.aborted) await refreshEvidence();
         }
-        patch.check = { command: run.checkCommand, ...check };
+        patch.check = { command: checkCommand, ...check };
         // A long failing output is condensed by the optional local helper
         // before the planner reads it; the full output stays in the log.
         const helper = ctx.options.helper?.(run.teamId);
@@ -373,8 +415,11 @@ export async function runTask(
           taskId: task.id,
           member: task.member,
           kind: "check",
-          text: `${task.id}: \`${run.checkCommand}\` ${check.passed ? "passed" : "failed"}`,
+          text: `${task.id}: \`${checkCommand}\` ${check.passed ? "passed" : "failed"}`,
         });
+      }
+      } finally {
+        if (linkedForCheck.length) await wt.unlinkDependencies(cwd).catch(() => undefined);
       }
     }
     if (controller.signal.aborted) {
@@ -387,6 +432,43 @@ export async function runTask(
         ctx.store.saveTask(stopped);
       }
       return;
+    }
+    // Commands the agent's sandbox blocked: Cobble runs the allowed ones
+    // itself and resumes the agent with the results (at most 3 times).
+    const asked = report?.status === "needs_human"
+      ? (report.runForMe?.length ? report.runForMe : commandsIn(`${report.needsHuman?.hint ?? ""}\n${report.summary}\n${report.notes ?? ""}`))
+      : [];
+    if (!result.authRequired && report?.status === "needs_human" && asked.length && (task.ranForMe ?? 0) < RUN_FOR_ME_LIMITS.perTask) {
+      const { run: commands, refused } = sortRunForMe(asked, cwd);
+      if (commands.length && !refused.length) {
+        const linked = run.shareDependencies ? [] : await wt.linkDependencies(cwd).catch(() => [] as string[]);
+        const results: { command: string; passed: boolean; output: string }[] = [];
+        try {
+          for (const command of commands) {
+            if (controller.signal.aborted) break;
+            ctx.log(run, "check", `${task.id}: Cobble runs \`${command}\` for ${task.agent} (blocked in its sandbox)`, task.id);
+            const outcome = await runCheck(command, cwd, undefined, controller.signal);
+            results.push({ command, passed: outcome.passed, output: outcome.output });
+          }
+        } finally {
+          if (linked.length) await wt.unlinkDependencies(cwd).catch(() => undefined);
+        }
+        if (!controller.signal.aborted) {
+          ctx.say(run, {
+            author: "cobble",
+            taskId: task.id,
+            member: task.member,
+            kind: "check",
+            text: `${task.id}: ran what the sandbox blocked: ${results.map((r) => `\`${r.command}\` ${r.passed ? "passed" : "failed"}`).join(", ")}`,
+          });
+          return finish({
+            ...patch,
+            state: "queued",
+            ranForMe: (task.ranForMe ?? 0) + 1,
+            resumeNote: runForMeNote(results),
+          });
+        }
+      }
     }
     const needs =
       result.authRequired ??
@@ -413,6 +495,7 @@ export async function runTask(
     }
     if (report?.status === "needs_decision" && report.question) {
       const questions = (task.questions ?? 0) + 1;
+      const peer = report.to ? findPeer(ctx, run.teamId, task, report.to) : undefined;
       if (questions > TASK_QUESTION_LIMIT)
         return finish({
           ...patch,
@@ -427,13 +510,15 @@ export async function runTask(
         question: {
           text: report.question,
           options: report.options ?? [],
-          delivered: false,
+          // Asked of a teammate: the planner is not woken for it.
+          delivered: !!peer,
+          ...(peer ? { to: peer.name } : {}),
         },
       });
       ctx.log(
         run,
         "question",
-        `${task.id} asks the planner: ${report.question.slice(0, 200)}`,
+        `${task.id} asks ${peer ? peer.name : "the planner"}: ${report.question.slice(0, 200)}`,
         task.id,
       );
       ctx.say(run, {
@@ -444,12 +529,13 @@ export async function runTask(
         member: task.member,
         kind: "question",
         text: [
-          `@planner ${report.question}`,
+          `@${peer ? peer.name : "planner"} ${report.question}`,
           ...(report.options?.length
             ? [`Options: ${report.options.join(" / ")}`]
             : []),
         ].join("\n"),
       });
+      if (peer) await askPeer(ctx, runId, task.id, peer);
       return;
     }
     if (result.rateLimited) {
@@ -561,6 +647,8 @@ export async function runTask(
       text: `Done with ${task.id}: ${patch.report?.summary || task.title}`,
     });
   } catch (error) {
+    // The upgrade guard has already persisted its human gate or refusal.
+    if (task.upgradeGuard?.pending || task.upgradeGuard?.refusal) return;
     finish({
       state: "failed",
       error: error instanceof Error ? error.message : String(error),
@@ -629,6 +717,123 @@ export function queueReview(
     );
 }
 
+type Peer = { name: string; role: TeamRole; agent: TeamAgentId };
+
+/** Teammates a worker may ask directly: this computer's agents, not itself, not the planner. */
+export function askablePeers(
+  ctx: OrchestratorContext,
+  teamId: string,
+  task: TeamTask,
+): Peer[] {
+  return ctx.store
+    .members(teamId)
+    .filter(
+      (m) =>
+        m.role !== "planner" &&
+        m.agent !== "teammate" &&
+        m.name !== (task.member ?? `${task.role}1`),
+    )
+    .map((m) => ({ name: m.name, role: m.role, agent: m.agent }));
+}
+
+function findPeer(
+  ctx: OrchestratorContext,
+  teamId: string,
+  task: TeamTask,
+  to: string,
+): Peer | undefined {
+  const peers = askablePeers(ctx, teamId, task);
+  const want = to.toLowerCase();
+  return (
+    peers.find((p) => p.name.toLowerCase() === want) ??
+    peers.find((p) => p.role === want)
+  );
+}
+
+/**
+ * Asks a teammate's agent a worker's question in one short read-only turn and
+ * resumes the worker with the answer. If the teammate cannot answer, the
+ * question goes to the planner as usual.
+ */
+export async function askPeer(
+  ctx: OrchestratorContext,
+  runId: string,
+  taskId: string,
+  peer: Peer,
+) {
+  const run = ctx.require(runId);
+  const asking = ctx.store.tasks(runId).find((t) => t.id === taskId);
+  if (!asking?.question) return;
+  const question = asking.question;
+  const toPlanner = (why: string) => {
+    const task = ctx.store.tasks(runId).find((t) => t.id === taskId);
+    if (task?.state !== "needs_decision" || !task.question) return;
+    task.question = { ...task.question, delivered: false, to: undefined };
+    ctx.store.saveTask(task);
+    ctx.log(run, "question", `${peer.name} could not answer (${why}); the planner will`, taskId);
+    ctx.schedule(runId);
+  };
+  if (ctx.limits.status(peer.agent).stopped) return toPlanner("usage limit");
+  let answer = "";
+  try {
+    const result = await ctx.adapters[peer.agent].run({
+      cwd: ctx.worktrees(run).runPath(run.id),
+      readOnly: true,
+      network: false,
+      timeoutMs: 300_000,
+      prompt: [
+        `You are ${peer.name}, the ${peer.role} in a team of coding agents coordinated by Cobble.`,
+        `Your teammate ${asking.member ?? asking.role} (${asking.role}), working on task ${asking.id} "${asking.title}", asks you directly:`,
+        question.text,
+        ...(question.options.length ? [`Options: ${question.options.join(" | ")}`] : []),
+        run.brief ? `\nArchitecture brief:\n${run.brief.slice(0, 6_000)}` : "",
+        "\nAnswer in a few sentences from your expertise and the project files (read only; do not edit anything). Give a clear recommendation. If you cannot answer, reply with exactly PASS.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+    await recordUsageTurn(ctx, run, peer.agent, result, peer.role, peer.name);
+    if (result.exitCode !== 0 || result.rateLimited || result.authRequired)
+      return toPlanner(result.rateLimited ? "usage limit" : "error");
+    answer = result.finalText.trim().slice(0, 2_000);
+  } catch (error) {
+    return toPlanner(error instanceof Error ? error.message.slice(0, 80) : "error");
+  }
+  if (!answer || /^PASS\b/.test(answer)) return toPlanner("passed");
+  const task = ctx.store.tasks(runId).find((t) => t.id === taskId);
+  if (task?.state !== "needs_decision") return; // answered or stopped meanwhile
+  task.state = "queued";
+  task.question = undefined;
+  task.resumeNote = `${peer.name} (${peer.role}) answered your question ("${question.text.slice(0, 300)}"): ${answer} Continue the task with this answer.`;
+  ctx.store.saveTask(task);
+  ctx.store.addDecision(runId, {
+    question: `${taskId}: ${question.text.slice(0, 900)}`,
+    choice: answer.slice(0, 1_000),
+    why: `Answered directly by ${peer.name} (${peer.role})`,
+  });
+  ctx.log(run, "answer", `${peer.name} answered ${taskId}: ${answer.slice(0, 200)}`, taskId);
+  ctx.say(run, {
+    author: "agent",
+    agent: peer.agent,
+    role: peer.role,
+    member: peer.name,
+    taskId,
+    kind: "answer",
+    text: `@${task.member ?? task.role} ${answer}`,
+  });
+  if (task.agent !== "teammate")
+    ctx.options.onPeerExchange?.(run.teamId, {
+      runId,
+      taskId,
+      title: task.title,
+      from: { name: task.member ?? task.role, agent: task.agent },
+      to: { name: peer.name, agent: peer.agent },
+      question: question.text,
+      answer,
+    });
+  ctx.schedule(runId);
+}
+
 export async function mergeDependencies(
   ctx: OrchestratorContext,
   run: TeamRun,
@@ -657,6 +862,7 @@ export function acceptRefusal(
   ctx: OrchestratorContext,
   task: TeamTask,
 ): string | null {
+  if (task.upgradeGuard?.pending || task.upgradeGuard?.refusal) return "this upgrade needs your decision";
   if (task.state !== "failed") return "it is not a failed task";
   if (!WRITING_ROLES.has(task.role)) return "it made no file changes";
   if (!task.check) return "Cobble ran no check on its changes";
@@ -721,7 +927,12 @@ export async function recordUsageTurn(
     backup && !ctx.limits.status(backup).stopped
       ? `new work goes to backup ${backup}`
       : `new turns wait until ${status.resetsAt ?? "the limit resets"}`;
-  const message = `${agent} reached ${status.percent}% of its ${(status.windowMinutes ?? 300) / 60}h limit (${status.source}); ${ending}`;
+  // A real limit the agent reported is said plainly; only an estimate gives a percentage.
+  const message = result.rateLimited
+    ? `${agent} hit its usage limit; ${ending}`
+    : `${agent} reached ${status.percent}% of its ${(status.windowMinutes ?? 300) / 60}h limit (${status.source}); ${ending}`;
   ctx.log(run, "limits", message);
   ctx.emit("attention", { runId: run.id, kind: "info", message });
+  if (!(backup && !ctx.limits.status(backup).stopped))
+    ctx.options.onAgentLimit?.(run.teamId, agent, status.resetsAt);
 }

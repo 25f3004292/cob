@@ -1,3 +1,4 @@
+import { sendComposer } from "./chat-composer";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentRoomView,
@@ -32,6 +33,7 @@ const agentNames: Record<TeamAgentId, string> = {
   "claude-api": "Claude API",
   free: "Free model",
   teammate: "Teammate",
+  custom: "Custom agent",
 };
 const ENDED = ["done", "failed", "stopped"];
 
@@ -63,6 +65,7 @@ export function TeamRoom({
   );
   const [chat, setChat] = useState<TeamChatMessage[]>(initialChat);
   const [draft, setDraft] = useState("");
+  const sendPending = useRef(false);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const list = useRef<HTMLOListElement>(null);
@@ -133,12 +136,13 @@ export function TeamRoom({
 
   async function send() {
     const text = draft.trim();
-    if (!text || !run || sending) return;
+    if (!text || !run || sending || sendPending.current) return;
     setSending(true);
     setError("");
     try {
-      setRoom(await api.sayInAgentRoom(run.id, text));
-      setDraft("");
+      await sendComposer(sendPending, draft, setDraft, async () => {
+        setRoom(await api.sayInAgentRoom(run.id, text));
+      });
     } catch (cause) {
       setError(describeError(cause));
     } finally {

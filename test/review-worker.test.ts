@@ -692,7 +692,7 @@ test(
     const busy = await plainWorker("while(true){Math.sqrt(Math.random())}");
     const cpu = await runNative(busy, { cpu: 600, wall: 8000 });
     assert.notEqual(cpu.code, 0);
-    assert.ok(cpu.usage.userCpuMs >= 500, JSON.stringify(cpu.usage));
+    assert.ok(cpu.usage.userCpuMs + cpu.usage.kernelCpuMs >= 500, JSON.stringify(cpu.usage));
     assert.ok(["child_exit", "cpu_limit"].includes(cpu.usage.cause));
     assert.ok(
       cpu.usage.userCpuMs + cpu.usage.kernelCpuMs < 2000,

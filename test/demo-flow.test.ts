@@ -224,7 +224,7 @@ test(
         seed.close();
       }
       command = main(
-        ["team", "pilot", "--backlog", "BACKLOG.md", "--data", database],
+        ["team", "pilot", "--backlog", "BACKLOG.md", "--stop-when-done", "--data", database],
         undefined,
         {
           createService: (data) => {

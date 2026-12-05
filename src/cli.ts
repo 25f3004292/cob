@@ -1,4 +1,5 @@
 import { usageCostText } from "./core/team/usage-report";
+import { tidyTeamData } from "./core/data-retention";
 import { totalUsage } from "./core/team/usage";
 import { automationSignals } from "./core/team/automation-signals";
 import {
@@ -71,6 +72,7 @@ export async function main(
       phone: { type: "boolean" },
       "digest-every": { type: "string" },
       data: { type: "string" },
+      out: { type: "string" },
       project: { type: "string" },
       name: { type: "string" },
       "display-name": { type: "string" },
@@ -96,6 +98,7 @@ export async function main(
       "max-runs": { type: "string" },
       parallel: { type: "string" },
       "share-deps": { type: "boolean" },
+      "stop-when-done": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -109,6 +112,12 @@ export async function main(
   cobble status
   cobble chat [--project NAME] [--data PATH]   interactive project chat
   cobble report
+  cobble data check [--data PATH]
+  cobble data schema [--json] [--data PATH]
+  cobble data add FILE --source NAME [--data PATH]   add a CSV, JSON or text file to a data source
+  cobble data ask "QUESTION" [--data PATH]   answer from Cobble's records with one safe query
+  cobble data export [--out FOLDER] [--project NAME] [--data PATH]
+  cobble data tidy [--dry-run] [--data PATH]
 
   cobble team detect                 which agent CLIs are installed
   cobble team research search "QUERY" [--limit N] [--project NAME] [--json]
@@ -140,7 +149,7 @@ export async function main(
   cobble team digest [--since HOURS] [--phone]
   cobble team notify status|on|off|test|new-topic|server URL   phone alerts (ntfy)
   cobble team promote [--to BRANCH] [--smoke]   check and fast-forward a local branch
-  cobble team pilot [--parallel 1-4] [--backlog docs/BACKLOG.md] [--check CMD] [--share-deps] [--max-cost USD]
+  cobble team pilot [--parallel 1-4] [--backlog docs/BACKLOG.md] [--check CMD] [--share-deps] [--max-cost USD] [--stop-when-done]
       keeps choosing and running work until the session brief ends
   cobble team autopilot [--backlog docs/BACKLOG.md] [--max-runs 3] [--parallel 1-4] [--check CMD] [--share-deps] [--max-cost USD]
       works through "- [ ] item" lines up to N runs at a time on branch cobble/autopilot
@@ -238,6 +247,204 @@ Agent hook installation is not yet automatic.`);
         "cobble.sqlite",
       ),
   );
+  if (command === "team" && positionals[1] === "web" && (positionals[2] === "on" || positionals[2] === "off")) {
+    const { Store } = await import("./core/store");
+    const store = new Store(data);
+    try {
+      store.set("webAnswers", positionals[2] === "on");
+      console.log(positionals[2] === "on" ? "Web answers are on: questions that need current information are looked up with free sources." : "Web answers are off: Cobble never searches the web.");
+    } finally {
+      store.db.close();
+    }
+    return;
+  }
+  if (command === "check" && positionals[1] === "lean") {
+    const { leanReport } = await import("./core/bundle-check");
+    console.log(leanReport(positionals[2] ?? process.cwd()));
+    return;
+  }
+  if (command === "settings" && (positionals[1] === "export" || positionals[1] === "import")) {
+    const file = positionals[2];
+    if (!file || positionals.length !== 3)
+      throw new Error("Usage: cobble settings export|import FILE [--data PATH]");
+    const { Store } = await import("./core/store");
+    const { exportSettings, importSettings, importSummary } = await import("./core/settings-move");
+    const { readFileSync, writeFileSync } = await import("node:fs");
+    const store = new Store(data);
+    try {
+      if (positionals[1] === "export") {
+        writeFileSync(file, JSON.stringify(exportSettings(store.db), null, 2));
+        console.log(`Saved settings to ${file} (no keys or sign-ins).`);
+      } else console.log(importSummary(importSettings(store.db, JSON.parse(readFileSync(file, "utf8")))));
+    } finally {
+      store.db.close();
+    }
+    return;
+  }
+  if (command === "data" && positionals[1] === "check") {
+    if (positionals.length !== 2)
+      throw new Error("Usage: cobble data check [--data PATH]");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { checkDataHealth, formatDataHealthSummary } = await import(
+      "./core/data-health"
+    );
+    let db: InstanceType<typeof DatabaseSync> | undefined;
+    try {
+      db = new DatabaseSync(data, { readOnly: true });
+      const report = checkDataHealth(db);
+      console.log(formatDataHealthSummary(report));
+      const { databaseSize, sizeLine } = await import("./core/data-size");
+      console.log(sizeLine(databaseSize(db)));
+      if (!report.healthy) process.exitCode = 1;
+    } catch {
+      console.error("Unable to check database health.");
+      process.exitCode = 1;
+    } finally {
+      db?.close();
+    }
+    return;
+  }
+  if (command === "data" && positionals[1] === "add") {
+    const file = positionals[2];
+    const sourceAt = process.argv.indexOf("--source");
+    const sourceName = sourceAt > 0 ? process.argv[sourceAt + 1] : undefined;
+    if (!file || !sourceName) throw new Error("Usage: cobble data add FILE --source NAME [--data PATH]");
+    const { readFile } = await import("node:fs/promises");
+    const { parseCsv } = await import("./core/data-sources/datasets");
+    const { toRows } = await import("./core/data-sources/intake");
+    const text = await readFile(file, "utf8");
+    const rows = /\.csv$/i.test(file) ? parseCsv(text) : /\.tsv$/i.test(file) ? parseCsv(text, "\t") : toRows(text);
+    const service = dependencies.createService?.(data);
+    if (!service) throw new Error("Cobble is unavailable here");
+    try {
+      const result = service.receiveData(service.activeTeam()!.id, sourceName, rows, `file:${file}`);
+      console.log(`Added ${result.added} rows to ${sourceName}${result.duplicates ? ` (${result.duplicates} were already there)` : ""}.`);
+    } finally {
+      await service.close();
+    }
+    return;
+  }
+  if (command === "data" && positionals[1] === "ask") {
+    const question = positionals.slice(2).join(" ").trim();
+    if (!question) throw new Error('Usage: cobble data ask "how many tasks did Codex finish this week?" [--data PATH]');
+    const service = dependencies.createService?.(data);
+    if (!service) throw new Error("Cobble is unavailable here");
+    try {
+      const answer = await service.dataQuestion(question);
+      if (!answer) throw new Error("Choose a planner first: cobble team role planner codex");
+      console.log(answer.text);
+      if (answer.sql) console.log(`\nQuery: ${answer.sql.replace(/\s+/g, " ")}`);
+    } finally {
+      await service.close();
+    }
+    return;
+  }
+  if (command === "data" && positionals[1] === "schema") {
+    if (positionals.length !== 2)
+      throw new Error("Usage: cobble data schema [--json] [--data PATH]");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { getDataDictionary, formatDataDictionary } =
+      await import("./core/data-dictionary");
+    const db = new DatabaseSync(data, { readOnly: true });
+    try {
+      const dictionary = getDataDictionary(db);
+      console.log(
+        values.json
+          ? JSON.stringify(dictionary, null, 2)
+          : formatDataDictionary(dictionary),
+      );
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (command === "data") {
+    if (
+      positionals.length !== 2 ||
+      !["export", "tidy"].includes(positionals[1])
+    )
+      throw new Error(
+        "Usage: cobble data export [--out FOLDER] [--project NAME] [--data PATH] | cobble data tidy [--dry-run] [--data PATH]",
+      );
+    const { DatabaseSync } = await import("node:sqlite");
+    if (positionals[1] === "tidy") {
+      const service = dependencies.createService?.(data);
+      let db: InstanceType<typeof DatabaseSync> | undefined;
+      try {
+        db =
+          service?.store.db ??
+          new DatabaseSync(data, { readOnly: !!values["dry-run"] });
+        const result = tidyTeamData(db, { dryRun: !!values["dry-run"] });
+        console.log(
+          `Data tidy ${values["dry-run"] ? "dry-run (projected)" : "applied"}: ` +
+            `${result.runsCompacted} runs compacted, ${result.eventsRemoved} events removed, ` +
+            `${result.summaryEventsCreated} summary events created, ${result.duplicatesRemoved} duplicates removed.`,
+        );
+      } finally {
+        if (service) await service.close();
+        else db?.close();
+      }
+      return;
+    }
+    const { exportProjectData } = await import("./core/data-export");
+    // Export needs only an existing database, never the service's agent lifecycle.
+    const service = dependencies.createService?.(data);
+    let db: InstanceType<typeof DatabaseSync> | undefined;
+    try {
+      try {
+        db = service?.store.db ?? new DatabaseSync(data, { readOnly: true });
+      } catch {
+        throw new Error("Unable to open export database.");
+      }
+      const projects = db
+        .prepare("SELECT id, data FROM teams ORDER BY id")
+        .all()
+        .map((row) => {
+          try {
+            const stored = JSON.parse(String(row.data)) as { name: string };
+            return { id: String(row.id), name: stored.name };
+          } catch {
+            throw new Error("Invalid stored project data.");
+          }
+        });
+      let projectId: string | undefined;
+      if (values.project !== undefined) {
+        const matches = projects.filter(
+          (project) =>
+            typeof project.name === "string" &&
+            project.name.toLowerCase() === values.project!.toLowerCase(),
+        );
+        if (matches.length !== 1)
+          throw new Error(
+            matches.length
+              ? "Ambiguous project selection."
+              : "Unknown project selection.",
+          );
+        projectId = matches[0].id;
+      } else {
+        const active = db
+          .prepare("SELECT value FROM settings WHERE key = ?")
+          .get("activeTeamId");
+        try {
+          projectId = active ? JSON.parse(String(active.value)) : undefined;
+        } catch {
+          throw new Error("Invalid active project selection.");
+        }
+        if (!projects.some((project) => project.id === projectId))
+          throw new Error("Select or create a project before exporting data.");
+      }
+      await exportProjectData({
+        db,
+        projectId: projectId!,
+        outDir: resolve(values.out ?? "cobble-export"),
+      });
+      console.log("Project data export complete.");
+    } finally {
+      if (service) await service.close();
+      else db?.close();
+    }
+    return;
+  }
   if (command === "mcp") {
     const { serveMcp } = await import("./mcp/server");
     let service: CobbleService | undefined;
@@ -640,6 +847,7 @@ async function teamCommand(
         log: console.log,
       }),
       restore: service.automationRestorer(),
+      retention: () => tidyTeamData(service.store.db),
       digest,
       orchestrator: service.agentTeam,
       teamStore: service.teamStore,
@@ -973,6 +1181,8 @@ async function teamCommand(
         typeof values.backlog === "string" ? values.backlog : undefined,
       checkCommand: typeof values.check === "string" ? values.check : undefined,
       shareDependencies: values["share-deps"] === true,
+      // Keep watching for new work until the end date unless told otherwise.
+      keepWaiting: values["stop-when-done"] !== true,
       maxRuns:
         values["max-runs"] === undefined
           ? undefined

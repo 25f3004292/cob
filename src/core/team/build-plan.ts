@@ -2,6 +2,7 @@ import { shortLabel } from "./control-commands";
 
 /** One backlog line as people read it in the app's Build plan. */
 export interface BuildPlanItem {
+  id?: string;
   label: string;
   note?: string;
 }
@@ -36,6 +37,7 @@ export function buildPlanFromBacklog(
   content: string,
   activeGoals: string[],
   source: string,
+  resolveId?: (line: string) => string | undefined,
 ): BuildPlanView {
   const view: BuildPlanView = {
     running: [],
@@ -45,14 +47,14 @@ export function buildPlanFromBacklog(
     claude: [],
     source,
   };
-  const active = activeGoals.map((goal) =>
-    shortLabel(goal, 80).toLowerCase(),
-  );
+  const active = activeGoals.map((goal) => shortLabel(goal, 80).toLowerCase());
   for (const line of content.split(/\r?\n/)) {
     const match = LINE.exec(line);
     if (!match) continue;
     const mark = match[1]!.toLowerCase();
     const item = split(match[2]!.trim());
+    const id = resolveId?.(line);
+    if (id) item.id = id;
     if (mark === "x") view.done.push(item);
     else if (mark === "!") view.attention.push(item);
     else if (mark === "m" || mark === "r") view.claude.push(item);

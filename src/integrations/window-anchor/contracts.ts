@@ -1,6 +1,6 @@
 /**
  * Frozen Adapter API for Cobble (COBBLE-WINDOW-01 / G-01)
- * Defined per GEMINI-HANDOFF.md Section 5.
+ * Defined per docs/internal/GEMINI-HANDOFF.md Section 5.
  * 
  * NOTE: Do NOT import Electron at module load.
  */

@@ -1,0 +1,50 @@
+.project-setup-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+.project-setup-dialog form,
+.project-setup-overview {
+  padding: 16px;
+}
+.project-setup-dialog fieldset {
+  display: grid;
+  gap: 10px;
+  border: 0;
+  padding: 0;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+.project-setup-dialog fieldset fieldset {
+  margin: 8px 0;
+}
+.project-setup-dialog legend {
+  margin-bottom: 12px;
+  font-weight: 600;
+}
+.project-setup-dialog input:not([type="radio"]),
+.project-setup-dialog select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  color: inherit;
+  background: var(--bg-input, #20232b);
+  border: 1px solid var(--border, #555);
+  border-radius: 6px;
+}
+.project-setup-dialog p,
+.project-setup-dialog li {
+  overflow-wrap: anywhere;
+}
+.project-setup-dialog [role="alert"] {
+  color: var(--danger, #ff9b9b);
+}
+.project-setup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.project-setup-dialog :focus-visible {
+  outline: 2px solid var(--accent, #8db7ff);
+  outline-offset: 3px;
+}

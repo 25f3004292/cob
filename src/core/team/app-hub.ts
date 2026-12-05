@@ -40,10 +40,11 @@ export async function retryAppHubTarget(
       throw new Error("Task cannot be retried in its current state");
     if (task.target === "production" || task.gate)
       throw new Error("Use the existing human approval path");
-    if (task.attempt >= run.budget.maxAttempts)
-      throw new Error("Task retry budget exhausted");
   }
   for (const task of tasks) {
+    // The retry limit stops endless automatic retries, not you: a retry you
+    // ask for starts the task's tries again.
+    task.attempt = 0;
     task.state = "queued";
     task.error = undefined;
     task.finishedAt = undefined;
@@ -223,7 +224,7 @@ export function buildAppHubSnapshot(input: AppHubInput): AppHubSnapshot {
             task &&
             task.target !== "production"
           )) ||
-        task?.target === "production";
+        task?.target === "production" || !!task?.upgradeGuard?.pending;
       needsYou.push({
         id: gateId,
         runId: run.id,

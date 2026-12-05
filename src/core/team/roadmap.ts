@@ -57,6 +57,7 @@ export function roadmapWhat(line: string): string {
     .trim()
     .replace(/^(?:[-*] |\d+[.)] )/, "")
     .replace(/^\[[ xX!]\] /, "")
+    .replace(/^(?:Proposed by research|Code scan):\s*/i, "")
     .split(/done when:/i)[0]
     .replace(/[—–\-:,\s]+$/g, "")
     .trim()
@@ -94,6 +95,19 @@ export function parseRoadmapReply(
     }
   }
   return { items, rejected };
+}
+
+/** Puts items before the first open item, so the team does them next. */
+export function prependBacklogItems(
+  content: string,
+  items: readonly string[],
+): string {
+  const nl = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  const at = lines.findIndex((line) => /^\s*[-*] \[ \] /.test(line));
+  if (at < 0) return appendBacklogItems(content, items);
+  lines.splice(at, 0, ...items);
+  return lines.join(nl);
 }
 
 export function appendBacklogItems(

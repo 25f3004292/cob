@@ -1,3 +1,4 @@
+import { cleanText } from "../core/team/clean-data";
 import { createInterface } from "node:readline";
 import type { CobbleService } from "../core/service";
 import packageInfo from "../../package.json";
@@ -110,6 +111,30 @@ const definitions = [
     "cobble_project_decisions",
     "Project decisions",
     "Read the latest 100 saved project decisions.",
+    object(),
+  ],
+  [
+    "cobble_search",
+    "Search the project",
+    "Best matches for a query in the project's search index (chats, decisions, tasks, runs, documents and code symbols), each with where it came from. Read-only.",
+    object({ query: string(500), limit: integer(20) }, ["query"]),
+  ],
+  [
+    "cobble_build_plan",
+    "Build plan",
+    "The build plan: what is being worked on now, what is next, what needs attention, and how much is done. Read-only.",
+    object(),
+  ],
+  [
+    "cobble_facts",
+    "Instant facts",
+    "Cobble's instant answer (no AI) for questions like \"who is the planner?\", \"what's done?\" or \"what's the build plan?\". Returns answer null for other questions. Read-only.",
+    object({ question: string(500) }, ["question"]),
+  ],
+  [
+    "cobble_team",
+    "Team members",
+    "The team's members with their role and agent, and the role assignments. Read-only.",
     object(),
   ],
 ] as const;
@@ -225,6 +250,36 @@ async function call(
               .map(summary)
           : [],
       };
+    case "cobble_search": {
+      if (!service.activeTeam()) return { results: [], source: "search index" };
+      if (!args.query.trim()) throw new Error("query must not be blank");
+      return {
+        source: "search index",
+        results: service.teamStore
+          .search(service.activeTeam()!.id, args.query, args.limit ?? 8)
+          .map((hit) => ({
+            kind: hit.kind,
+            text: cleanText(hit.text),
+            createdAt: hit.createdAt,
+            from: hit.ref || hit.runId || hit.kind,
+            ...(hit.runId ? { runId: hit.runId } : {}),
+          })),
+      };
+    }
+    case "cobble_build_plan":
+      return { source: "build plan", plan: service.activeTeam() ? await service.teamBuildPlan() : null };
+    case "cobble_facts": {
+      const answer = service.activeTeam() ? await service.teamFact(args.question) : null;
+      return { source: "Cobble's instant answers (no AI)", answer: answer ? cleanText(answer) : null };
+    }
+    case "cobble_team": {
+      const team = service.activeTeam();
+      return {
+        source: "team settings",
+        members: team ? service.teamMembers().map(({ name, role, agent }) => ({ name, role, agent })) : [],
+        roles: team ? service.teamRoles() : {},
+      };
+    }
     case "cobble_project_decisions":
       return {
         decisions: service.activeTeam()

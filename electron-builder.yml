@@ -12,27 +12,30 @@ files:
   - assets/companion/**
   - package.json
   - "!node_modules/**"
+# Shared by every platform.
 extraResources:
-  - from: dist/review-guard.exe
-    to: review/review-guard.exe
-  - from: dist/review-guard.exe.manifest.json
-    to: review/review-guard.exe.manifest.json
   - from: dist/review-worker.cjs
     to: review/review-worker.cjs
   - from: dist/review-worker.cjs.manifest.json
     to: review/review-worker.cjs.manifest.json
-  - from: resources/git
-    to: git
   - from: resources/voice
     to: voice
-  - from: resources/redist
-    to: redist
   - from: resources/integrations
     to: integrations
 win:
   target:
     - target: nsis
       arch: [x64]
+  # Windows-only parts: the review sandbox, bundled Git and the C++ runtime.
+  extraResources:
+    - from: dist/review-guard.exe
+      to: review/review-guard.exe
+    - from: dist/review-guard.exe.manifest.json
+      to: review/review-guard.exe.manifest.json
+    - from: resources/git
+      to: git
+    - from: resources/redist
+      to: redist
   executableName: Cobble
   signExecutable: false
 nsis:
@@ -43,3 +46,26 @@ nsis:
   createStartMenuShortcut: true
   runAfterFinish: false
   include: packaging/installer.nsh
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+  hardenedRuntime: true
+  # Signing and notarising need the maintainer's own Apple account.
+  identity: null
+dmg:
+  artifactName: Cobble-${version}-${arch}.${ext}
+linux:
+  category: Development
+  executableName: cobble
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  maintainer: Cobble contributors
+appImage:
+  artifactName: Cobble-${version}-${arch}.${ext}

@@ -17,10 +17,12 @@ export interface SourceSummary {
   limitations: string[];
   relevance: string;
   readerModel: string;
+  verifiedAt?: string;
 }
 export interface ResearchClaim {
   text: string;
   sourceIds: string[];
+  confidence?: number;
 }
 export interface ResearchReport {
   question: string;

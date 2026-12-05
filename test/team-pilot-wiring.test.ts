@@ -135,7 +135,7 @@ test("startAutopilot pilot runs cycles and updates session status", async () => 
       ]);
       return { outcomes: [], stoppedReason: "empty" };
     };
-    await service.startAutopilot({ pilot: true, parallel: 3 });
+    await service.startAutopilot({ pilot: true, parallel: 3, keepWaiting: false });
     for (let i = 0; i < 100 && service.autopilotStatus().active; i++)
       await new Promise((resolve) => setImmediate(resolve));
     assert.equal(service.autopilotStatus().pilot, true);
@@ -267,4 +267,23 @@ test("pilot caps each run at the spend left and starts nothing below one cent", 
       );
     });
   }
+});
+
+test("Pilot started from the app keeps waiting for new work, and stop ends the wait at once", async () => {
+  await fixture(async (service) => {
+    service.autopilot.runParallel = async () => ({ outcomes: [], stoppedReason: "empty" });
+    await service.startAutopilot({ pilot: true });
+    for (let i = 0; i < 200; i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(service.autopilotStatus().active, true, "still watching for new work");
+    assert.ok(
+      service.teamProjectChat().some((m) => m.author === "cobble" && /Everything in the plan is done/.test(m.text)),
+      "you are told in Your chat",
+    );
+    const started = Date.now();
+    service.stopAutopilot();
+    for (let i = 0; i < 400 && service.autopilotStatus().active; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(service.autopilotStatus().active, false);
+    assert.ok(Date.now() - started < 5000, "stopping does not wait for the 10-minute timer");
+  });
 });

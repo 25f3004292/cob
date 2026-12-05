@@ -22,6 +22,11 @@ export interface AgentUsageState {
   updatedAt: string;
   learnedBudgetTokens?: number;
   learnedFrom?: string;
+  /**
+   * The agent itself answered that its usage limit is reached: no new turns
+   * until this time (its reported reset, or an hour).
+   */
+  limitHitUntil?: string;
   stoppedAt?: string;
   notifiedKey?: string;
 }
@@ -253,6 +258,10 @@ export class UsageLimits {
         s.resetsAt = previous.resetsAt;
     }
     if (r.rateLimited) {
+      // A real "limit reached" answer: wait until its reset (or an hour).
+      s.limitHitUntil =
+        r.rateLimit?.resetsAt ??
+        new Date(now + (r.retryAfterMinutes ?? 60) * 60000).toISOString();
       const window = (this.settings().agents[agent]?.windowHours ?? 5) * 3600e3;
       const tokens = ledger
         .filter((e) => e.agent === agent && e.at > now - window)
@@ -334,9 +343,25 @@ export class UsageLimits {
         Date.parse(s.resetsAt) <= Date.parse(old.resetsAt) + 5 * 60000)
     )
       s.resetsAt = old.resetsAt;
-    s.stopped =
-      s.percent >= this.settings().stopAt &&
+    // Only real signals stop an agent: its own "limit reached" answer, a
+    // usage number its CLI reports at the limit, or a budget the user set.
+    // Cobble's own estimate is shown but never stops work.
+    const stopAt = this.settings().stopAt;
+    const hitUntil =
+      old?.limitHitUntil && now < Date.parse(old.limitHitUntil)
+        ? old.limitHitUntil
+        : undefined;
+    const reportedAtLimit = fresh && s.percent >= stopAt;
+    const userBudgetAtLimit =
+      !fresh &&
+      cfg?.budgetTokens !== undefined &&
+      cfg.budgetTokens > 0 &&
+      (tokensInWindow / cfg.budgetTokens) * 100 >= stopAt &&
       (!s.resetsAt || now < Date.parse(s.resetsAt));
+    s.limitHitUntil = hitUntil;
+    // While the agent's own limit holds, its reset time is what counts.
+    if (hitUntil && !reportedAtLimit) s.resetsAt = hitUntil;
+    s.stopped = !!hitUntil || reportedAtLimit || userBudgetAtLimit;
     if (s.stopped && !old?.stopped) s.stoppedAt = new Date(now).toISOString();
     else if (!s.stopped) {
       s.stoppedAt = undefined;
@@ -369,6 +394,17 @@ export class UsageLimits {
   }
   all(agents: TeamAgentId[]) {
     return agents.map((a) => this.status(a));
+  }
+  /**
+   * The user asked to try again (a manual resume): forget the agent's last
+   * "limit reached" answer. If the limit still holds, the agent says so again.
+   */
+  clearLimitHit(agent: TeamAgentId) {
+    const states = this.states();
+    const s = states[agent];
+    if (!s?.limitHitUntil) return;
+    states[agent] = { ...s, limitHitUntil: undefined };
+    this.io.set("agentUsageState", states);
   }
   claimStopNotice(agent: TeamAgentId) {
     const s = this.status(agent);

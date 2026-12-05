@@ -114,7 +114,7 @@ use HTTPS. A local success does not prove public DNS, firewall or TLS setup.
 The creator hosts first in the current implementation. The requested capacity-based
 best-laptop selection and safe transfer of authoritative state are not implemented
 by this transport layer; their design is recorded in
-`INTERNET-COLLABORATION-PLAN.md`. Moving the server must preserve membership,
+`internal/INTERNET-COLLABORATION-PLAN.md`. Moving the server must preserve membership,
 private-message boundaries, queues and votes; changing a host address alone is
 not a valid handover.
 

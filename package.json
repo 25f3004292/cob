@@ -20,6 +20,7 @@
     "relay": "node dist/relay.cjs",
     "test:relay": "node scripts/test-relay.mjs",
     "cli": "tsx src/cli.ts",
+    "measure": "tsx src/core/research/measure.ts",
     "typecheck": "tsc --noEmit",
     "benchmark:plan-memory": "tsx scripts/benchmark-plan-memory.ts",
     "evaluate:plan": "tsx scripts/evaluate-plan.ts",

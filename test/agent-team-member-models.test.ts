@@ -289,9 +289,12 @@ test("named planner and worker models propagate while a fallback provider gets i
     assert.equal(calls.codex?.[0].model, "gpt-fast");
     assert.equal(calls.gemini?.length, 1);
     assert.equal(calls.gemini?.[0].model, undefined);
-    const backupPlanner = calls.codex?.find((call) => !call.task);
-    assert.ok(backupPlanner);
-    assert.equal(backupPlanner.model, undefined);
+    // Codex really hit its limit as a worker, so it is not tried as the
+    // backup planner either (the limit is per account).
+    assert.equal(
+      calls.codex?.find((call) => !call.task),
+      undefined,
+    );
   } finally {
     await orchestrator.close();
     store.db.close();

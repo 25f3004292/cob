@@ -1,15 +1,70 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopApi } from "../shared/types";
+import type { DesktopApi, SignInPanelView } from "../shared/types";
 const api: DesktopApi = {
+  researchPage: (projectId) => ipcRenderer.invoke("cobble:research-page", projectId),
+  setResearchFindingPinned: (projectId, findingId, pinned) => ipcRenderer.invoke("cobble:research-finding-pin", projectId, findingId, pinned),
+  dismissResearchFinding: (projectId, findingId) => ipcRenderer.invoke("cobble:research-finding-dismiss", projectId, findingId),
   integrationDiagnostics: () =>
     ipcRenderer.invoke("cobble:integration-diagnostics"),
   createBackup: () => ipcRenderer.invoke("cobble:create-backup"),
+  exportSettings: () => ipcRenderer.invoke("cobble:export-settings"),
+  whatsNew: () => ipcRenderer.invoke("cobble:whats-new"),
+  memoryPage: () => ipcRenderer.invoke("cobble:memory-page"),
+  startPreview: () => ipcRenderer.invoke("cobble:start-preview"),
+  runSettings: () => ipcRenderer.invoke("cobble:run-settings"),
+  saveRunSettings: (patch) => ipcRenderer.invoke("cobble:save-run-settings", patch),
+  deployTargets: (check) => ipcRenderer.invoke("cobble:deploy-targets", check),
+  deploys: () => ipcRenderer.invoke("cobble:deploys"),
+  deploy: (target, mode) => ipcRenderer.invoke("cobble:deploy", target, mode),
+  rollback: (target) => ipcRenderer.invoke("cobble:rollback", target),
+  previewStatus: () => ipcRenderer.invoke("cobble:preview-status"),
+  savePreviewCommand: (command) => ipcRenderer.invoke("cobble:save-preview-command", command),
+  previewPanel: (action) => ipcRenderer.invoke("cobble:preview-panel", action),
+  onPreviewPanel: (callback) => {
+    const listener = (_: unknown, state: { open: boolean; expanded: boolean; width: number; url?: string }) => callback(state);
+    ipcRenderer.on("cobble:preview-panel", listener);
+    return () => ipcRenderer.removeListener("cobble:preview-panel", listener);
+  },
+  runChanges: (runId) => ipcRenderer.invoke("cobble:run-changes", runId),
+  heldRuns: () => ipcRenderer.invoke("cobble:held-runs"),
+  holdForReview: () => ipcRenderer.invoke("cobble:hold-for-review"),
+  setHoldForReview: (on) => ipcRenderer.invoke("cobble:set-hold-for-review", on),
+  approveRun: (runId) => ipcRenderer.invoke("cobble:approve-run", runId),
+  rejectRun: (runId, note) => ipcRenderer.invoke("cobble:reject-run", runId, note),
+  openInEditor: (path, line, column) => ipcRenderer.invoke("cobble:open-in-editor", path, line, column),
+  forgetLesson: (id) => ipcRenderer.invoke("cobble:forget-lesson", id),
+  addLesson: (text) => ipcRenderer.invoke("cobble:add-lesson", text),
+  onboarding: (refresh) => ipcRenderer.invoke("cobble:onboarding", refresh),
+  startDemoPlan: () => ipcRenderer.invoke("cobble:start-demo-plan"),
+  finishOnboarding: () => ipcRenderer.invoke("cobble:finish-onboarding"),
+  stageReports: () => ipcRenderer.invoke("cobble:stage-reports"),
+  firstScreen: () => ipcRenderer.invoke("cobble:first-screen"),
+  paletteSource: () => ipcRenderer.invoke("cobble:palette-source"),
+  projectFileTree: () => ipcRenderer.invoke("cobble:project-file-tree"),
+  readProjectFile: (path) => ipcRenderer.invoke("cobble:read-project-file", path),
+  findSymbols: (query) => ipcRenderer.invoke("cobble:find-symbols", query),
+  openProjectFile: (path) => ipcRenderer.invoke("cobble:open-project-file", path),
+  runStage: () => ipcRenderer.invoke("cobble:run-stage"),
+  uiState: () => ipcRenderer.invoke("cobble:ui-state"),
+  setUiState: (state) => ipcRenderer.invoke("cobble:set-ui-state", state),
+  notifications: () => ipcRenderer.invoke("cobble:notifications"),
+  markNotificationsRead: (which) => ipcRenderer.invoke("cobble:notifications-read", which),
+  onNotifications: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("cobble:notifications", listener);
+    return () => ipcRenderer.removeListener("cobble:notifications", listener);
+  },
+  logs: (filter) => ipcRenderer.invoke("cobble:logs", filter),
+  agentHealth: (refresh) => ipcRenderer.invoke("cobble:agent-health", refresh),
+  giveRolesTo: (from, to) => ipcRenderer.invoke("cobble:give-roles-to", from, to),
+  importSettings: () => ipcRenderer.invoke("cobble:import-settings"),
   restoreBackupCopy: () => ipcRenderer.invoke("cobble:restore-backup-copy"),
   maintenance: (days) => ipcRenderer.invoke("cobble:maintenance", days),
   pruneLocalHistory: (days) =>
     ipcRenderer.invoke("cobble:prune-local-history", days),
   state: () => ipcRenderer.invoke("cobble:state"),
   action: (action) => ipcRenderer.invoke("cobble:action", action),
+  setupProject: (input) => ipcRenderer.invoke("cobble:project-setup", input),
   chooseWorkspace: () => ipcRenderer.invoke("cobble:choose"),
   bindWorkspace: () => ipcRenderer.invoke("cobble:bind"),
   pairing: () => ipcRenderer.invoke("cobble:pairing"),
@@ -42,6 +97,9 @@ const api: DesktopApi = {
   teamRoles: () => ipcRenderer.invoke("cobble:team-roles"),
   setTeamRole: (role, agent) =>
     ipcRenderer.invoke("cobble:team-set-role", role, agent),
+  customAgents: () => ipcRenderer.invoke("cobble:custom-agents"),
+  saveCustomAgents: (agents) => ipcRenderer.invoke("cobble:save-custom-agents", agents),
+  testCustomAgent: (name) => ipcRenderer.invoke("cobble:test-custom-agent", name),
   detectTeamAgents: () => ipcRenderer.invoke("cobble:team-detect-agents"),
   testTeamAgent: (agent) => ipcRenderer.invoke("cobble:team-test-agent", agent),
   startTeamRun: (goal, budget, policy, options) =>
@@ -76,6 +134,11 @@ const api: DesktopApi = {
       policy,
       options,
     ),
+  teamGit: (teamId) => ipcRenderer.invoke("cobble:team-git", teamId),
+  teamPullRequests: (teamId) => ipcRenderer.invoke("cobble:team-pull-requests", teamId),
+  teamFixCi: (teamId, number) => ipcRenderer.invoke("cobble:team-fix-ci", teamId, number),
+  teamFixReviewComments: (teamId, number) => ipcRenderer.invoke("cobble:team-fix-review-comments", teamId, number),
+  teamOpenPullRequest: (teamId, input) => ipcRenderer.invoke("cobble:team-open-pull-request", teamId, input),
   teamChat: (runId) => ipcRenderer.invoke("cobble:team-chat", runId),
   agentRoom: () => ipcRenderer.invoke("cobble:agent-room"),
   setLentAgents: (agents) =>
@@ -90,6 +153,7 @@ const api: DesktopApi = {
   agentRoomChat: (runId) => ipcRenderer.invoke("cobble:agent-room-chat", runId),
   sayInAgentRoom: (runId, message) =>
     ipcRenderer.invoke("cobble:agent-room-say", runId, message),
+  teamAddManualData: (input) => ipcRenderer.invoke("cobble:team:add-manual-data", input),
   sendTeamChat: (runId, message) =>
     ipcRenderer.invoke("cobble:team-chat-send", runId, message),
   teamCommand: (runId, command, taskId, note, answers) =>
@@ -122,13 +186,31 @@ const api: DesktopApi = {
   openTeamTerminal: (runId, taskId) =>
     ipcRenderer.invoke("cobble:team-open-terminal", runId, taskId),
   phoneNotify: () => ipcRenderer.invoke("cobble:team-phone-notify"),
+  teamKeepBuilding: () => ipcRenderer.invoke("cobble:team-keep-building"),
+  teamAppUpdate: () => ipcRenderer.invoke("cobble:team-app-update"),
+  teamRequests: () => ipcRenderer.invoke("cobble:team-requests"),
+  restartApp: () => ipcRenderer.invoke("cobble:restart-app"),
+  setTeamKeepBuilding: (on) => ipcRenderer.invoke("cobble:team-set-keep-building", on),
   setPhoneNotify: (patch) =>
     ipcRenderer.invoke("cobble:team-set-phone-notify", patch),
   testPhoneNotify: () => ipcRenderer.invoke("cobble:team-test-phone-notify"),
+  signInStart: (agent) => ipcRenderer.invoke("cobble:sign-in-start", agent),
+  signInPanel: (action) => ipcRenderer.invoke("cobble:sign-in-panel", action),
+  onSignInPanel: (callback) => {
+    const listener = (_: unknown, state: SignInPanelView) => callback(state);
+    ipcRenderer.on("cobble:sign-in-panel", listener);
+    return () => ipcRenderer.removeListener("cobble:sign-in-panel", listener);
+  },
   onTeam: (callback) => {
     const listener = (_: unknown, runId: string | null) => callback(runId);
     ipcRenderer.on("cobble:team", listener);
     return () => ipcRenderer.removeListener("cobble:team", listener);
+  },
+  onTeamPartial: (callback) => {
+    const listener = (_: unknown, event: { teamId: string; text: string }) =>
+      callback(event);
+    ipcRenderer.on("cobble:team-partial", listener);
+    return () => ipcRenderer.removeListener("cobble:team-partial", listener);
   },
   onTeamAttention: (callback) => {
     const listener = (_: unknown, event: any) => callback(event);

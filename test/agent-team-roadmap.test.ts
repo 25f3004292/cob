@@ -314,7 +314,7 @@ test("roadmap fake planner: dry-run writes nothing, append commits once, invalid
   }
 });
 
-test("roadmap service guard refuses a running run and an active autopilot session", async () => {
+test("new backlog items are added while a run and Autopilot are working, without stopping them", async () => {
   const root = mkdtempSync(join(tmpdir(), "cobble-roadmap-guard-"));
   try {
     const service = new CobbleService(":memory:", undefined, {
@@ -348,10 +348,13 @@ test("roadmap service guard refuses a running run and an active autopilot sessio
         updatedAt: stamp,
       };
       service.teamStore.saveRun(run);
-      assert.throws(
-        () => service.addRoadmap("goal", [item()]),
-        /Stop Autopilot before changing the backlog/,
-      );
+      const added: unknown[] = [];
+      service.autopilot.addRoadmap = async (_team, _path, goal, items) => {
+        added.push(goal);
+        return { commit: "c", added: items as string[] };
+      };
+      await service.addRoadmap("goal", [item()]);
+      assert.equal(service.teamStore.run("running-run")?.state, "running", "the run keeps going");
       service.teamStore.saveRun({ ...run, state: "done" });
       // This guard needs an active session, not another git worktree.
       service.autopilot.prepare = async () => ({
@@ -368,10 +371,9 @@ test("roadmap service guard refuses a running run and an active autopilot sessio
       };
       await service.startAutopilot();
       assert.equal(service.autopilotStatus().active, true);
-      assert.throws(
-        () => service.addRoadmap("goal", [item()]),
-        /Stop Autopilot before changing the backlog/,
-      );
+      await service.addRoadmap("goal", [item()]);
+      assert.equal(service.autopilotStatus().active, true, "Autopilot keeps going");
+      assert.equal(added.length, 2);
     } finally {
       release?.();
       try {

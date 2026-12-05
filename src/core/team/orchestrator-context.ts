@@ -7,6 +7,7 @@ import type { Worktrees } from "./worktrees";
 import type { PlannerAction } from "./actions";
 import type { RetryTimers } from "./budgets";
 import type { HelperRunner } from "./helpers";
+import type { WorkItem } from "./work-map";
 import type {
   TeamAgentId,
   TeamRole,
@@ -37,6 +38,23 @@ export interface OrchestratorOptions {
     role: TeamRole,
     agent: TeamAgentId,
   ) => string | undefined;
+  /** A worker asked a teammate directly and got an answer (for Your chat). */
+  onPeerExchange?: (
+    teamId: string,
+    exchange: {
+      runId: string;
+      taskId: string;
+      title: string;
+      from: { name: string; agent: string };
+      to: { name: string; agent: string };
+      question: string;
+      answer: string;
+    },
+  ) => void;
+  /** An agent really reached its usage limit (once per episode): ask the user what to do. */
+  onAgentLimit?: (teamId: string, agent: TeamAgentId, resetsAt?: string) => void;
+  /** Pebble's work map: active work in every run of the team (yours and teammates'). */
+  teamWork?: (teamId: string) => WorkItem[];
   /** The optional small local helper model (Ollama); undefined when off. */
   helper?: (teamId: string) => HelperRunner | undefined;
 }

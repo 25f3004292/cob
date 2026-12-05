@@ -3,7 +3,9 @@ import {
   desktopRestartArgs,
   desktopDaemonArgs,
 } from "./desktop-lifecycle";
+import { cleanText as cleanGitText } from "../core/team/clean-data";
 import { TeamDaemon } from "../core/team/daemon";
+import { tidyTeamData } from "../core/data-retention";
 import { launchDaemon } from "../core/team/daemon-launch";
 import { validRetryAfter } from "../core/team/budgets";
 import {
@@ -19,10 +21,18 @@ import {
   session,
   clipboard,
   Notification,
+  shell,
 } from "electron";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CobbleService } from "../core/service";
+import { SignInWindow } from "./sign-in-window";
+import { PreviewWindow } from "./preview-window";
+import { appendAppLog, appLogFile } from "../core/logs";
+import { markCleanExit } from "../core/crash-recovery";
+import { ElectronStageDriver } from "./stage-driver";
+import { editorGotoArgs } from "../core/file-viewer";
+import { createScreenCheck, screenCheckPath } from "../core/team-screen-check";
 import {
   CompanionDrag,
   CompanionMachine,
@@ -31,12 +41,35 @@ import {
 import { transcribe } from "./voice";
 import { connectIde, prepareIde } from "./integration";
 import { IdeDiscovery, discoverIdes } from "./ide-discovery";
-import { readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import type { ExtendedAction as Action, Tab, AppState } from "../shared/types";
 import { installAgentHooks } from "../core/agents";
-import { spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { runRelay } from "../internet/cli";
 import { diagnoseIntegrations } from "./integration-diagnostics";
+
+/** The commit this app was started from (unpackaged builds), read once. */
+let startedCommit: string | undefined | null = null;
+function runningCommit(): string | undefined {
+  if (startedCommit !== null) return startedCommit;
+  try {
+    startedCommit = execFileSync(
+      "git",
+      ["-C", app.getAppPath(), "rev-parse", "HEAD"],
+      {
+        windowsHide: true,
+        timeout: 10_000,
+      },
+    )
+      .toString()
+      .trim();
+  } catch {
+    startedCommit = undefined;
+  }
+  return startedCommit;
+}
+
 let service: CobbleService;
 let main: BrowserWindow;
 let companion: BrowserWindow;
@@ -55,12 +88,15 @@ const transcriptions = new Set<Promise<string>>();
 const machine = new CompanionMachine();
 const companionDrag = new CompanionDrag();
 let companionAnchor = { x: 0, y: 0 };
-const devUrl = process.env.COBBLE_RENDERER_URL;
+const perfProfile = process.env.COBBLE_PERF_PROFILE;
+const perfProbe = !!perfProfile;
+const devUrl = perfProbe ? undefined : process.env.COBBLE_RENDERER_URL;
+if (perfProfile) app.setPath("userData", resolve(perfProfile));
 const companionSmoke = process.env.COBBLE_COMPANION_SMOKE_TEST === "1";
 const shutdownSmoke = process.env.COBBLE_SHUTDOWN_SMOKE_TEST === "1";
 const smoke =
-  process.env.COBBLE_SMOKE_TEST === "1" || companionSmoke || shutdownSmoke;
-if (smoke)
+  process.env.COBBLE_SMOKE_TEST === "1" || companionSmoke || shutdownSmoke || perfProbe;
+if (smoke && !perfProbe)
   app.setPath(
     "userData",
     join(
@@ -103,24 +139,22 @@ if (process.argv.includes("--relay-server")) {
   void app
     .whenReady()
     .then(async () => {
-      const daemonService = new CobbleService(
-        dataPath(),
-        {
-          protect: (value) => {
-            if (!safeStorage.isEncryptionAvailable())
-              throw new Error("OS credential encryption is unavailable");
-            return safeStorage.encryptString(value).toString("base64");
-          },
-          unprotect: (value) =>
-            safeStorage.decryptString(Buffer.from(value, "base64")),
+      const daemonService = new CobbleService(dataPath(), {
+        protect: (value) => {
+          if (!safeStorage.isEncryptionAvailable())
+            throw new Error("OS credential encryption is unavailable");
+          return safeStorage.encryptString(value).toString("base64");
         },
-      );
+        unprotect: (value) =>
+          safeStorage.decryptString(Buffer.from(value, "base64")),
+      });
       try {
         daemonService.gitBinary = app.isPackaged
           ? join(process.resourcesPath, "git", "cmd", "git.exe")
           : "git";
         const daemon = new TeamDaemon({
           orchestrator: daemonService.agentTeam,
+          retention: () => tidyTeamData(daemonService.store.db),
           teamStore: daemonService.teamStore,
           log: console.log,
           restore: daemonService.automationRestorer(),
@@ -158,7 +192,9 @@ else {
         dbPath,
         { protect, unprotect },
         {
+          screenCheck: createScreenCheck({ executable: process.execPath, appRoot: app.getAppPath() }),
           launchTeamDaemon: () => {
+            if (perfProbe) return;
             const env: NodeJS.ProcessEnv = {
               ...process.env,
               COBBLE_DATA: dbPath,
@@ -317,6 +353,28 @@ else {
           return callback(event, ...args);
         });
       handle("state", () => service.state());
+      // Background work waits for the first screen, so the app opens fast.
+      if (!smoke) service.waitForFirstScreen();
+      // Sign in from Cobble: the agent's own sign-in link opens in a side window.
+      const signInWindow = new SignInWindow(main, (state) => {
+        if (!main.isDestroyed()) main.webContents.send("cobble:sign-in-panel", state);
+      });
+      service.on("sign-in", (event: { agent: "claude" | "codex" | "gemini"; url: string }) => signInWindow.open(event.agent, event.url));
+      service.on("sign-in-done", (event: { agent: "claude" | "codex" | "gemini" }) => signInWindow.signedIn(event.agent));
+      handle("sign-in-start", (_, agent: unknown) => {
+        if (typeof agent !== "string") throw new Error("Agent must be text");
+        return service.signInAgent(agent);
+      });
+      handle("sign-in-panel", (_, action: unknown) => {
+        const a = action as { kind?: unknown; width?: unknown };
+        if (a?.kind === "resize") {
+          if (typeof a.width !== "number" || !Number.isFinite(a.width)) throw new Error("Width must be a number");
+          return signInWindow.act({ kind: "resize", width: a.width });
+        }
+        if (a?.kind === "close" || a?.kind === "expand" || a?.kind === "restore" || a?.kind === "browser")
+          return signInWindow.act({ kind: a.kind });
+        throw new Error("Unknown sign-in window action");
+      });
       handle("integration-diagnostics", async () =>
         diagnoseIntegrations(
           await discoverIdes({ signal: ideShutdown.signal }),
@@ -334,6 +392,167 @@ else {
         });
         if (selection.canceled || !selection.filePath) return null;
         return service.createBackup(selection.filePath);
+      });
+      handle("whats-new", () => service.whatsNewVersions());
+      handle("memory-page", () => service.memoryPage());
+      // Live preview: the project's own dev server, shown in a side view.
+      const previewWindow = new PreviewWindow(
+        main,
+        (state) => !main.isDestroyed() && main.webContents.send("cobble:preview-panel", state),
+        () => service.stopPreview(),
+      );
+      service.previewCapture = (file) => previewWindow.capture(file);
+      handle("start-preview", async () => {
+        const status = await service.startPreview();
+        if (status.url) previewWindow.open(status.url);
+        return status;
+      });
+      handle("preview-status", () => service.previewStatus());
+      handle("run-settings", () => service.runSettings());
+      handle("save-run-settings", (_, patch: unknown) => {
+        const p = (patch && typeof patch === "object" ? patch : {}) as Record<string, unknown>;
+        const pick = (k: string) => (typeof p[k] === "string" ? { [k]: p[k] as string } : {});
+        return service.saveRunSettings({ ...pick("run"), ...pick("build"), ...pick("test"), ...pick("output") });
+      });
+      handle("deploy-targets", (_, check: unknown) => service.deployTargets(check === true));
+      handle("deploys", () => service.deploys());
+      const target = (t: unknown) => {
+        if (t !== "vercel" && t !== "netlify" && t !== "firebase" && t !== "docker") throw new Error("Unknown deploy target");
+        return t;
+      };
+      // Production deploys and roll backs come only from the user's own button press here.
+      handle("deploy", (_, t: unknown, mode: unknown) => service.deploy(target(t), mode === "production" ? "production" : "preview", { approved: mode === "production" }));
+      handle("rollback", (_, t: unknown) => service.rollback(target(t), { approved: true }));
+      handle("save-preview-command", (_, command: unknown) => {
+        if (typeof command !== "string") throw new Error("A command is text");
+        return service.savePreviewCommand(command);
+      });
+      handle("preview-panel", (_, action: unknown) => {
+        const a = action as { kind?: unknown; width?: unknown };
+        if (a?.kind === "resize" && typeof a.width === "number" && Number.isFinite(a.width)) return previewWindow.act({ kind: "resize", width: a.width });
+        if (a?.kind === "close" || a?.kind === "expand" || a?.kind === "restore" || a?.kind === "reload" || a?.kind === "browser") return previewWindow.act({ kind: a.kind });
+        throw new Error("Unknown preview action");
+      });
+      handle("run-changes", (_, runId: unknown) => {
+        if (typeof runId !== "string") throw new Error("A run id is text");
+        return service.runChanges(runId);
+      });
+      handle("held-runs", () => service.heldRuns());
+      handle("hold-for-review", () => service.holdForReview());
+      handle("set-hold-for-review", (_, on: unknown) => service.setHoldForReview(on === true));
+      handle("approve-run", (_, runId: unknown) => {
+        if (typeof runId !== "string") throw new Error("A run id is text");
+        return service.approveRun(runId);
+      });
+      handle("reject-run", (_, runId: unknown, note: unknown) => {
+        if (typeof runId !== "string" || typeof note !== "string") throw new Error("A run id and a note are text");
+        return service.rejectRun(runId, note);
+      });
+      // A file link opens in the user's editor when one with a command line is known.
+      handle("open-in-editor", async (_, path: unknown, line: unknown, column: unknown) => {
+        if (typeof path !== "string") throw new Error("A path is text");
+        const full = service.projectFilePath(path);
+        if (!full) throw new Error("That file is not in this project.");
+        const editor = (await discoverIdes({ signal: ideShutdown.signal })).find((e) => e.cli);
+        if (!editor?.cli) return false;
+        const n = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
+        await promisify(execFile)(editor.file, [editor.cli, ...editorGotoArgs(full, n(line), n(column))], {
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+          timeout: 20_000,
+          windowsHide: true,
+        });
+        return true;
+      });
+      handle("forget-lesson", (_, id: unknown) => {
+        if (typeof id !== "string") throw new Error("A lesson id is text");
+        return service.forgetLesson(id);
+      });
+      handle("add-lesson", (_, text: unknown) => {
+        if (typeof text !== "string") throw new Error("A lesson is text");
+        return service.addLesson(text);
+      });
+      // The smoke test walks the screens itself, so the guide stays out of its way.
+      handle("onboarding", async (_, refresh: unknown) => ({ ...(await service.onboarding(refresh === true)), ...(smoke ? { needed: false } : {}) }));
+      handle("start-demo-plan", () => service.startDemoPlan());
+      handle("finish-onboarding", () => service.finishOnboarding());
+      // The local stage checks pages in an offscreen, sandboxed window.
+      service.stageDriverFactory = () => new ElectronStageDriver();
+      handle("stage-report", () => service.stageReport());
+      handle("stage-reports", () => service.stageReports());
+      handle("palette-source", () => service.paletteSource());
+      handle("project-file-tree", () => service.projectFileTree());
+      handle("read-project-file", (_, path: unknown) => {
+        if (typeof path !== "string") throw new Error("A path is text");
+        return service.readProjectFile(path);
+      });
+      handle("find-symbols", (_, query: unknown) => (typeof query === "string" ? service.findProjectSymbols(query.slice(0, 100)) : []));
+      handle("open-project-file", async (_, path: unknown) => {
+        const full = typeof path === "string" ? service.projectFilePath(path) : null;
+        if (!full) throw new Error("That file is not in this project.");
+        const error = await shell.openPath(full);
+        if (error) throw new Error(error);
+        return full;
+      });
+      handle("run-stage", () => service.runStage());
+      handle("first-screen", () => service.markFirstScreen(process.uptime() * 1000));
+      handle("ui-state", () => service.uiState());
+      handle("set-ui-state", (_, state: unknown) => service.setUiState(state));
+      // Crash recovery: a crash last time is logged and its runs carry on.
+      if (!smoke) service.recoverFromCrash();
+      const crashed = (what: string, error: unknown) =>
+        appendAppLog(appLogFile(dataPath()), "error", `${what} while ${service.doing}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      process.on("uncaughtException", (error) => crashed("Uncaught error", error));
+      process.on("unhandledRejection", (error) => crashed("Unhandled rejection", error));
+      main.webContents.on("render-process-gone", (_event, details) => {
+        crashed("The app screen stopped", details.reason);
+        // The screen comes back where it was; runs never stopped.
+        if (!quitting && !main.isDestroyed()) main.webContents.reload();
+      });
+      handle("notifications", () => service.notifications());
+      handle("notifications-read", (_, which: unknown) => {
+        const w = (which && typeof which === "object" ? which : {}) as { ids?: unknown; kind?: unknown };
+        const ids = Array.isArray(w.ids) ? w.ids.filter((i): i is string => typeof i === "string").slice(0, 300) : undefined;
+        const kind = typeof w.kind === "string" ? (w.kind as never) : undefined;
+        return service.markNotificationsRead({ ...(ids ? { ids } : {}), ...(kind ? { kind } : {}) });
+      });
+      service.on("notifications", () => {
+        if (!main.isDestroyed()) main.webContents.send("cobble:notifications");
+      });
+      handle("logs", (_, filter: unknown) => {
+        const f = (filter && typeof filter === "object" ? filter : {}) as Record<string, unknown>;
+        const pick = <T extends string>(v: unknown, ok: readonly T[]) => (typeof v === "string" && (ok as readonly string[]).includes(v) ? (v as T) : undefined);
+        const level = pick(f.level, ["error", "warn", "info"] as const);
+        const source = pick(f.source, ["app", "daemon", "run"] as const);
+        return service.logs({
+          ...(level ? { level } : {}),
+          ...(source ? { source } : {}),
+          ...(typeof f.runId === "string" && /^[0-9a-f]{1,36}$/i.test(f.runId) ? { runId: f.runId } : {}),
+          ...(typeof f.search === "string" ? { search: f.search.slice(0, 200) } : {}),
+          limit: 300,
+        });
+      });
+      handle("agent-health", (_, refresh: unknown) => service.agentHealthNow(undefined, refresh === true));
+      handle("give-roles-to", (_, from: unknown, to: unknown) => {
+        if (typeof from !== "string" || typeof to !== "string") throw new Error("Agents must be text");
+        return service.giveRolesTo(from, to);
+      });
+      handle("export-settings", async () => {
+        const selection = await dialog.showSaveDialog(main, {
+          title: "Save settings to move Cobble to another PC (no keys or sign-ins)",
+          defaultPath: `Cobble-settings-${new Date().toISOString().slice(0, 10)}.json`,
+          filters: [{ name: "Cobble settings", extensions: ["json"] }],
+        });
+        if (selection.canceled || !selection.filePath) return null;
+        return service.exportSettingsTo(selection.filePath);
+      });
+      handle("import-settings", async () => {
+        const source = await dialog.showOpenDialog(main, {
+          title: "Choose a Cobble settings file",
+          properties: ["openFile"],
+          filters: [{ name: "Cobble settings", extensions: ["json"] }],
+        });
+        if (source.canceled || !source.filePaths[0]) return null;
+        return service.importSettingsFrom(source.filePaths[0]);
       });
       handle("restore-backup-copy", async () => {
         const source = await dialog.showOpenDialog(main, {
@@ -379,6 +598,10 @@ else {
         await service.action(action);
         await service.monitor();
         return service.state();
+      });
+      handle("project-setup", async (_, input: import("../shared/types").ProjectSetupInput) => {
+        if (!input || !chosenFolders.has(input.folder)) throw new Error("Choose the workspace using the folder picker");
+        return service.setupProject(input);
       });
       const choose = async () => {
         const result = await dialog.showOpenDialog(main, {
@@ -487,7 +710,7 @@ else {
           remove,
         );
       });
-      // Agent Team (docs/AGENT-TEAM-PLAN.md). Main validates every field.
+      // Agent Team (docs/internal/AGENT-TEAM-PLAN.md). Main validates every field.
       const text = (value: unknown, max = 200) => {
         if (typeof value !== "string" || value.length > max)
           throw new Error("Invalid team request");
@@ -505,6 +728,9 @@ else {
           Object.getPrototypeOf(value) === null);
       handle("team-usage-limits", () => service.teamUsageLimits());
       handle("team-build-plan", () => service.teamBuildPlan());
+      handle("research-page", (_, projectId: string) => service.researchPage(projectId));
+      handle("research-finding-pin", (_, projectId: string, findingId: string, pinned: boolean) => service.setResearchFindingPinned(projectId, findingId, pinned));
+      handle("research-finding-dismiss", (_, projectId: string, findingId: string) => service.dismissResearchFinding(projectId, findingId));
       handle("team-usage-stop-at", (_, percent: number) =>
         service.setTeamUsageStopAt(percent),
       );
@@ -547,6 +773,9 @@ else {
           agent === null ? null : text(agent, 32),
         ),
       );
+      handle("custom-agents", () => service.customAgents());
+      handle("save-custom-agents", (_event, agents) => service.saveCustomAgents(agents));
+      handle("test-custom-agent", (_event, name) => service.testCustomAgent(name));
       handle("team-detect-agents", () => service.detectTeamAgents());
       handle("team-test-agent", (_, agent: unknown) =>
         service.testTeamAgent(text(agent, 32)),
@@ -816,13 +1045,55 @@ else {
       handle("agent-room-say", (_, runId: unknown, message: unknown) =>
         service.sayInAgentRoom(text(runId, 100), text(message, 4_000)),
       );
+      // Git panel requests always identify the selected team explicitly.
+      const gitTeam = (value: unknown) => {
+        const id = text(value, 64);
+        if (!id.trim() || !service.store.team(id)) throw new Error("Choose a project with a folder first.");
+        return id;
+      };
+      const gitPrNumber = (value: unknown) => {
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+          throw new Error("Invalid pull request number");
+        return value;
+      };
+      const gitBranch = (value: unknown) => {
+        if (typeof value !== "string" || !/^[A-Za-z0-9][\w./-]{0,99}$/.test(value) ||
+            value.includes("..") || value.includes("//") || value.endsWith("/") || value.endsWith(".") ||
+            value.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock")))
+          throw new Error("Invalid branch name");
+        return value;
+      };
+      const gitMutation = async (run: () => Promise<string>) => {
+        try { return cleanGitText(await run()); }
+        catch (error) { throw new Error(cleanGitText(error instanceof Error ? error.message : String(error))); }
+      };
+      handle("team-git", (_, teamId: unknown) => service.teamGit(gitTeam(teamId)));
+      handle("team-pull-requests", (_, teamId: unknown) => service.teamPullRequests(gitTeam(teamId)));
+      handle("team-fix-ci", (_, teamId: unknown, number: unknown) => {
+        const id = gitTeam(teamId), pr = gitPrNumber(number);
+        return gitMutation(() => service.fixCi(id, pr));
+      });
+      handle("team-fix-review-comments", (_, teamId: unknown, number: unknown) => {
+        const id = gitTeam(teamId), pr = gitPrNumber(number);
+        return gitMutation(() => service.fixReviewComments(id, pr));
+      });
+      handle("team-open-pull-request", (_, teamId: unknown, input: unknown) => {
+        const id = gitTeam(teamId);
+        if (!input || typeof input !== "object" || Array.isArray(input) || !("confirmed" in input) || input.confirmed !== true)
+          throw new Error("Confirm opening the pull request first.");
+        const request = input as { head?: unknown; base?: unknown };
+        const head = gitBranch(request.head);
+        const base = request.base === undefined ? undefined : gitBranch(request.base);
+        return gitMutation(() => service.openPullRequestFor(id, head, base));
+      });
       handle("team-chat", (_, runId: unknown) =>
         service.teamChat(text(runId, 64)),
       );
+      handle("team:add-manual-data", (_, input) => service.teamAddManualData(input));
       handle("team-chat-send", (_, runId: unknown, message: unknown) =>
         service.sendTeamChat(
           runId === null ? null : text(runId, 64),
-          text(message, 4_000),
+          typeof message === "string" ? message : text(message, 4_000),
         ),
       );
       handle(
@@ -892,6 +1163,19 @@ else {
         service.forgetTeamUserDecisions(),
       );
       handle("team-phone-notify", () => service.phoneNotify());
+      handle("team-keep-building", () => service.keepBuilding());
+      handle("team-app-update", () => service.appUpdate(undefined, runningCommit()));
+      handle("team-requests", () => service.teamRequests());
+      handle("restart-app", () => {
+        // Starts the new version: the team's work carries on after it opens.
+        app.relaunch();
+        app.quit();
+      });
+      handle("team-set-keep-building", (_, on: unknown) => {
+        if (typeof on !== "boolean")
+          throw new Error("Keep building must be on or off");
+        return service.toggleKeepBuilding(on);
+      });
       handle("team-set-phone-notify", (_, patch: unknown) =>
         service.setPhoneNotify(
           patch && typeof patch === "object"
@@ -1406,7 +1690,10 @@ else {
         ])
           if (!win.isDestroyed()) win.webContents.send("cobble:changed", state);
       });
-      service.on("diagnostic", (message) => console.error("[Cobble]", message));
+      service.on("diagnostic", (message) => {
+        console.error("[Cobble]", message);
+        appendAppLog(appLogFile(dataPath()), "error", String(message));
+      });
       service.on("team", (runId: string | null) => {
         if (quitting) return;
         for (const win of [
@@ -1415,6 +1702,42 @@ else {
           ...(chatWindow && !chatWindow.isDestroyed() ? [chatWindow] : []),
         ])
           if (!win.isDestroyed()) win.webContents.send("cobble:team", runId);
+      });
+      // Keep building: start the team's work again whenever it is on and
+      // nothing drives it (after a restart, a crash or a finished plan).
+      if (!smoke) {
+        const tick = () =>
+          void service.keepBuildingTick().catch(() => undefined);
+        // Background work starts after the first screen is up.
+        service.afterFirstScreen(() => {
+          setTimeout(tick, 5_000).unref();
+          setInterval(tick, 60_000).unref();
+        });
+        // Finished work reaches this app: once checks pass it is brought into
+        // the app's own branch and built; a restart button then appears.
+        if (!app.isPackaged) {
+          service.setAppCommit(runningCommit());
+          void service.whatsNewOnStart(app.getAppPath()).catch(() => null);
+          // The push endpoint for data collectors, when COBBLE_PUSH_TOKEN is set.
+          void service.startDataPush().catch(() => null);
+          const update = () =>
+            void service
+              .updateAppTick({ appRoot: app.getAppPath() })
+              .catch(() => undefined);
+          service.afterFirstScreen(() => {
+            setTimeout(update, 30_000).unref();
+            setInterval(update, 5 * 60_000).unref();
+          });
+        }
+      }
+      service.on("team-partial", (event: { teamId: string; text: string }) => {
+        if (quitting) return;
+        for (const win of [
+          main,
+          ...(chatWindow && !chatWindow.isDestroyed() ? [chatWindow] : []),
+        ])
+          if (!win.isDestroyed())
+            win.webContents.send("cobble:team-partial", event);
       });
       service.on(
         "team-attention",
@@ -1443,8 +1766,16 @@ else {
         }
       });
       await main.loadURL(devUrl ?? renderer);
+      const perfReadyAt = Date.now();
       main.setTitle(`Cobble ${app.getVersion()}`);
       await companion.loadURL(`${devUrl ?? renderer}?view=companion`);
+      if (perfProbe) {
+        const { finishPerfProbe } = await import("./perf-probe");
+        await finishPerfProbe(perfReadyAt);
+        await service.close();
+        app.exit(0);
+        return;
+      }
       const area = screen.getPrimaryDisplay().workArea;
       const stored = service.store.setting<number[] | null>(
         "companionPosition",
@@ -1498,7 +1829,46 @@ else {
       }, 1000);
       idleTimer.unref();
       if (smoke) {
-        if (shutdownSmoke) {
+        if (process.env.COBBLE_SCREEN_CHECK_COMMIT) {
+          const screenshot = screenCheckPath({
+            commit: process.env.COBBLE_SCREEN_CHECK_COMMIT,
+            dataFolder: process.env.COBBLE_SCREEN_CHECK_DATA_FOLDER ?? "",
+          });
+          const waitFor = async (condition: string) => {
+            const deadline = Date.now() + 10_000;
+            while (!(await main.webContents.executeJavaScript(condition))) {
+              if (Date.now() >= deadline) throw new Error(`Screen check renderer not ready: ${condition}`);
+              await new Promise((done) => setTimeout(done, 100));
+            }
+          };
+          await waitFor('!!document.querySelector(".welcome-card")');
+          await service.action({ type: "profile", name: "Desktop check", email: "" });
+          await service.action({ type: "createTeam", name: "Desktop check", plan: "Check Your chat", workspace: "" });
+          await waitFor('!!document.querySelector(".sidebar")');
+          await main.webContents.executeJavaScript(`(() => {
+            const button = [...document.querySelectorAll("aside button")].find(b => b.textContent.trim().endsWith("Agent Team"));
+            if (!button) throw new Error("Agent Team navigation missing");
+            button.click();
+          })()`);
+          await waitFor('!!document.querySelector("#first-run-heading") || !!document.querySelector("#agent-team-chat-heading")');
+          await main.webContents.executeJavaScript(`(() => {
+            const skip = [...document.querySelectorAll(".first-run button")].find(b => b.textContent.trim() === "Skip to chat");
+            skip?.click();
+          })()`);
+          await waitFor('!!document.querySelector("#agent-team-chat-heading")');
+          await main.webContents.executeJavaScript(`(() => {
+            const tab = [...document.querySelectorAll('[role="tab"]')].find(b => b.textContent.trim() === "Your chat");
+            if (!tab) throw new Error("Your chat tab missing");
+            tab.click();
+          })()`);
+          await waitFor(`!![...document.querySelectorAll('[role="tab"]')].find(b => b.textContent.trim() === "Your chat" && b.getAttribute("aria-selected") === "true") && !!document.querySelector(".agent-team-chat textarea")`);
+          await main.webContents.executeJavaScript("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))");
+          const frame = await main.webContents.capturePage();
+          if (frame.isEmpty()) throw new Error("Screen check captured an empty window");
+          await mkdir(dirname(screenshot), { recursive: true });
+          await writeFile(screenshot, frame.toPNG());
+          console.log("Desktop screen check saved", screenshot);
+        } else if (shutdownSmoke) {
           const { runShutdownSmoke } = await import("./shutdown-smoke");
           await runShutdownSmoke(
             main,
@@ -1550,6 +1920,7 @@ app.on("before-quit", (event) => {
       await Promise.allSettled([...transcriptions]);
       await Promise.allSettled([ideDiscovery?.stop()]);
       await service.close();
+      markCleanExit(dataPath());
     } catch (error) {
       console.error("Cobble shutdown cleanup failed", error);
     } finally {

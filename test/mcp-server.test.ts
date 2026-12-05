@@ -214,6 +214,10 @@ test(
           "cobble_let_planner_decide",
           "cobble_control_run",
           "cobble_project_decisions",
+          "cobble_search",
+          "cobble_build_plan",
+          "cobble_facts",
+          "cobble_team",
         ],
       );
       for (const tool of list) {

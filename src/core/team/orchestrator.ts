@@ -1,7 +1,8 @@
+import { guardUpgradeTask, isUpgradeRun } from "./upgrade-execution";
 import { UsageLimits, memorySettings } from "./usage-limits";
 /**
  * Agent Team conductor. Cobble owns the queue and the turn loop; agents never
- * talk to each other directly. See docs/AGENT-TEAM-PLAN.md.
+ * talk to each other directly. See docs/internal/AGENT-TEAM-PLAN.md.
  *
  * Loop: planner turn → actions → dispatch workers (own worktrees) → capture
  * diff + plan check → wake planner with results → … until finish, a budget
@@ -32,6 +33,7 @@ import {
   type TeamBudget,
   type TeamRole,
   type TeamRun,
+  type TeamTask,
 } from "./types";
 import { Worktrees } from "./worktrees";
 import {
@@ -47,6 +49,10 @@ import { plannerTurn, apply, pauseForUsage } from "./planner-turn";
 import * as taskRunner from "./task-runner";
 import * as gates from "./gates";
 import * as leases from "./leases";
+import { runningFileClashes } from "./work-map";
+
+const PEBBLE_HOLD_NOTE = "Pebble (scheduler hold): ";
+const PEBBLE_WAIT_MS = 30 * 60_000;
 
 export {
   APPROVE_REFUSED,
@@ -68,6 +74,102 @@ export {
 export { asksForProduction } from "./planner-turn";
 export class TeamOrchestrator extends EventEmitter {
   private readonly ctx: OrchestratorContext;
+  private readonly holds = new Map<
+    string,
+    Map<string, { deadline: number; timeoutExplained: boolean }>
+  >();
+  private readonly holdTimers = new Map<string, unknown>();
+
+  private clearHoldTimer(runId: string) {
+    if (this.holdTimers.has(runId))
+      (this.options.timers ?? budgets.defaultRetryTimers).clear(
+        this.holdTimers.get(runId),
+      );
+    this.holdTimers.delete(runId);
+  }
+
+  private refreshHolds(runId: string) {
+    this.clearHoldTimer(runId);
+    const held = this.holds.get(runId);
+    if (!held) return;
+    const run = this.store.run(runId);
+    const tasks = this.store.tasks(runId);
+    for (const id of held.keys())
+      if (
+        !tasks.some(
+          (task) => task.id === id && !TERMINAL_TASK_STATES.has(task.state),
+        )
+      )
+        held.delete(id);
+    if (
+      !held.size ||
+      !run ||
+      ["done", "failed", "stopped"].includes(run.state) ||
+      this.ctx.state.closed
+    ) {
+      this.holds.delete(runId);
+      return;
+    }
+    if (run.state !== "running" || leases.leasedElsewhere(this.ctx, run))
+      return;
+    const deadlines = tasks
+      .filter((task) => task.state === "queued" && held.has(task.id))
+      .map((task) => held.get(task.id)!.deadline);
+    if (!deadlines.length) return;
+    const remaining = Math.min(...deadlines) - this.now();
+    const handle = (this.options.timers ?? budgets.defaultRetryTimers).set(
+      () => {
+        if (this.holdTimers.get(runId) !== handle) return;
+        this.holdTimers.delete(runId);
+        if (this.ctx.state.closed) return;
+        if (this.ctx.state.quiet) {
+          this.refreshHolds(runId);
+          return;
+        }
+        this.schedule(runId);
+      },
+      remaining > 0 ? Math.min(1_000, remaining) : 1_000,
+    );
+    this.holdTimers.set(runId, handle);
+  }
+
+  private fileClash(run: TeamRun, task: TeamTask) {
+    if (!this.options.teamWork || !task.files?.length) return false;
+    const clashes = runningFileClashes(
+      task,
+      this.options.teamWork(run.teamId),
+      run.id,
+    );
+    if (!clashes.length) return false;
+    let held = this.holds.get(run.id);
+    if (!held) this.holds.set(run.id, (held = new Map()));
+    if (!held.has(task.id)) {
+      held.set(task.id, {
+        deadline: this.now() + PEBBLE_WAIT_MS,
+        timeoutExplained: false,
+      });
+      const list = clashes
+        .map(
+          ({ item, files }) =>
+            `${item.mine ? "you" : item.who}'s ${item.taskId}, which changes ${files.join(", ")}`,
+        )
+        .join("; ");
+      const text = `${task.id} waits for ${list}`;
+      this.say(run, {
+        author: "cobble",
+        kind: "message",
+        text: `Pebble: ${text}`,
+      });
+      // Reload: an asynchronous prerequisite may have changed the run's notes.
+      const fresh = this.require(run.id);
+      fresh.pendingNotes.push(
+        `${PEBBLE_HOLD_NOTE}${text}. It will start when the files are free, or after waiting 30 minutes.`,
+      );
+      fresh.wakeRequested = true;
+      this.store.saveRun(fresh);
+    }
+    return this.now() < held.get(task.id)!.deadline ? "held" : "timeout";
+  }
 
   private readonly adapters: Record<TeamAgentId, AgentAdapter>;
   constructor(private readonly options: OrchestratorOptions) {
@@ -165,11 +267,23 @@ export class TeamOrchestrator extends EventEmitter {
   private now() {
     return this.options.now?.() ?? Date.now();
   }
-  private worktrees(run: TeamRun) {
+  private worktrees(run: TeamRun): Worktrees {
     return new Worktrees(
       run.workspace,
       this.options.worktreeRoot,
       this.options.gitBinary?.(),
+      async (taskId) => {
+        if (!isUpgradeRun(run)) return null;
+        const task = this.store.tasks(run.id).find((entry) => entry.id === taskId);
+        if (!task?.base) return "This upgrade has no file evidence to check.";
+        const wt = this.worktrees(run);
+        try {
+          const evidence = await wt.upgradeEvidence(wt.runPath(run.id), task.base, Worktrees.taskBranch(run.id, taskId));
+          return guardUpgradeTask(this.ctx, run, task, evidence);
+        } catch {
+          return "The upgrade's file changes could not be checked. Its branch has been kept.";
+        }
+      },
     );
   }
   private log(run: TeamRun, kind: string, message: string, taskId?: string) {
@@ -423,6 +537,57 @@ export class TeamOrchestrator extends EventEmitter {
 
   /** A short note from Cobble in the run's Team Chat. */
   /**
+   * A role was given to another agent. Running work follows from its next
+   * turn: a new planner takes over with a fresh session and a hand-over note
+   * (like a backup planner); queued tasks of a worker role move to the new
+   * agent. A task that is already running finishes on its agent.
+   * `previous` is the role's agent before the change (the store already
+   * holds the new one). Returns how many runs and tasks changed.
+   */
+  roleChanged(
+    teamId: string,
+    role: TeamRole,
+    agent: TeamAgentId,
+    previous?: TeamAgentId,
+  ): number {
+    let changed = 0;
+    for (const run of this.store.runs(teamId)) {
+      if (["done", "failed", "stopped"].includes(run.state)) continue;
+      if (role === "planner") {
+        const from = run.plannerAgent ?? previous;
+        if (!from || from === agent) continue;
+        run.plannerAgent = agent;
+        if (from) run.plannerSwitchedFrom = from;
+        run.plannerSessionId = undefined;
+        run.pendingNotes.push(
+          `You are taking over as planner: the user moved the planner role${from ? ` from ${from}` : ""} to you. Continue the run from the status below.`,
+        );
+        run.wakeRequested = true;
+        this.store.saveRun(run);
+        this.log(run, "planner", `The user moved the planner role${from ? ` from ${from}` : ""} to ${agent}`);
+        changed++;
+        if (run.state === "running") this.ctx.schedule(run.id);
+      } else {
+        let moved = 0;
+        for (const task of this.store.tasks(run.id)) {
+          if (task.role !== role || task.state !== "queued" || task.agent === agent)
+            continue;
+          task.agent = agent;
+          task.sessionId = undefined;
+          this.store.saveTask(task);
+          moved++;
+        }
+        if (moved) {
+          this.log(run, "task", `${moved} queued ${role} task${moved === 1 ? "" : "s"} moved to ${agent}`);
+          changed += moved;
+        }
+      }
+      this.changed(run.id);
+    }
+    return changed;
+  }
+
+  /**
    * An instruction Cobble's chat passes to the running team's planner. The
    * user has already had a reply in the chat; the planner acts on it.
    */
@@ -464,12 +629,22 @@ export class TeamOrchestrator extends EventEmitter {
     run.pausedReason = "Paused by you";
     this.store.saveRun(run);
     this.log(run, "run", "Paused. Running tasks finish; nothing new starts.");
+    this.clearHoldTimer(runId);
     this.changed(runId);
     return run;
   }
 
   resume(runId: string) {
     let run = this.require(runId);
+    // A manual resume tries again even before a recorded reset time.
+    const agents = new Set<TeamAgentId>([
+      ...(this.plannerOf(run) ? [this.plannerOf(run)!] : []),
+      ...this.store
+        .tasks(runId)
+        .filter((t) => !TERMINAL_TASK_STATES.has(t.state))
+        .map((t) => t.agent),
+    ]);
+    for (const agent of agents) this.ctx.limits.clearLimitHit(agent);
     // A run left "running" by a Cobble process that is gone (crash, closed
     // terminal): recover it like app startup does, then resume normally.
     // Otherwise `team resume` saw "running", did nothing and exited.
@@ -545,6 +720,8 @@ export class TeamOrchestrator extends EventEmitter {
     }
     endIdle(run, this.now());
     run.state = "stopped";
+    this.clearHoldTimer(runId);
+    this.holds.delete(runId);
     run.gate = undefined;
     this.store.saveRun(run);
     this.log(run, "run", "Stopped by you. Worktrees and branches are kept.");
@@ -582,6 +759,8 @@ export class TeamOrchestrator extends EventEmitter {
   }
 
   async close() {
+    for (const runId of this.holdTimers.keys()) this.clearHoldTimer(runId);
+    this.holds.clear();
     for (const runId of this.ctx.state.retryTimers.keys())
       budgets.clearRetry(this.ctx, runId);
     this.ctx.state.closed = true;
@@ -637,6 +816,7 @@ export class TeamOrchestrator extends EventEmitter {
         this.emit("diagnostic", `Team run ${runId}: ${error}`);
       })
       .finally(() => {
+        this.refreshHolds(runId);
         if (this.ctx.state.ticks.get(runId) === next)
           this.ctx.state.ticks.delete(runId);
       });
@@ -722,6 +902,7 @@ export class TeamOrchestrator extends EventEmitter {
           (dep) => tasks.find((t) => t.id === dep)?.state === "done",
         );
         if (!ready) continue;
+        if (this.fileClash(run, task) === "held") continue;
         if (this.ctx.limits.status(task.agent).stopped) {
           const backup = await taskRunner.usableBackup(
             this.ctx,
@@ -757,6 +938,19 @@ export class TeamOrchestrator extends EventEmitter {
           task,
           tasks,
         );
+        run = this.require(runId);
+        const current = this.store.tasks(runId);
+        if (
+          this.ctx.state.closed ||
+          this.ctx.state.quiet ||
+          run.state !== "running" ||
+          leases.leasedElsewhere(this.ctx, run)
+        )
+          return;
+        if (activeElapsedMs(run, this.now()) > run.budget.wallClockMs) {
+          budgets.pauseFor(this.ctx, run, "Time budget used up");
+          return;
+        }
         if (budgets.capReached(this.ctx, this.require(runId))) {
           budgets.pauseForCap(this.ctx, runId);
           return;
@@ -769,10 +963,31 @@ export class TeamOrchestrator extends EventEmitter {
           this.log(run, "merge", `${task.id} not started: ${blocked}`, task.id);
           continue;
         }
+        if (
+          current.find((t) => t.id === task.id)?.state !== "queued" ||
+          !task.dependsOn.every(
+            (dep) => current.find((t) => t.id === dep)?.state === "done",
+          ) ||
+          this.ctx.limits.status(task.agent).stopped ||
+          current.filter((t) => t.state === "running").length >=
+            run.budget.maxParallel
+        )
+          continue;
+        const clash = this.fileClash(run, task);
+        if (clash === "held") continue;
         active++;
         task.state = "running";
         task.startedAt = new Date(this.now()).toISOString();
         this.store.saveTask(task);
+        const hold = this.holds.get(runId)?.get(task.id);
+        if (clash === "timeout" && hold && !hold.timeoutExplained) {
+          hold.timeoutExplained = true;
+          this.say(run, {
+            author: "cobble",
+            kind: "message",
+            text: `Pebble: ${task.id} started anyway after waiting 30 minutes for shared files; the other work is still running.`,
+          });
+        }
         void this.track(run.id, this.runTask(run.id, task.id));
       }
     }
@@ -804,8 +1019,14 @@ export class TeamOrchestrator extends EventEmitter {
       }
     }
     // 3. Wake the planner once current work has settled.
+    run = this.require(runId);
     const fresh = this.store.tasks(runId);
-    const runningNow = fresh.some((t) => t.state === "running");
+    // A question a teammate is answering counts as work in progress.
+    const runningNow = fresh.some(
+      (t) =>
+        t.state === "running" ||
+        (t.state === "needs_decision" && !!t.question?.to),
+    );
     const undelivered = fresh.filter(
       (t) => !t.delivered && TERMINAL_TASK_STATES.has(t.state),
     );
@@ -820,6 +1041,7 @@ export class TeamOrchestrator extends EventEmitter {
       run.state === "running" &&
       !this.ctx.state.plannerBusy.has(runId) &&
       (newQuestions ||
+        run.pendingNotes.some((note) => note.startsWith(PEBBLE_HOLD_NOTE)) ||
         run.userWaiting ||
         (!runningNow &&
           (run.wakeRequested ||

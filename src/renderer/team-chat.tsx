@@ -1,3 +1,6 @@
+import { createManualDataDropHandler, type ManualDataApi } from "./manual-data-drop";
+import { createChatScroll } from "./chat-scroll";
+import { sendComposer } from "./chat-composer";
 import { Send as SendIcon } from "lucide-react";
 import {
   AgentChatShell,
@@ -6,6 +9,10 @@ import {
   type ChatParticipant,
 } from "./components/ui/agent-chat";
 import { TeamNeedsYou } from "./team-needs-you";
+import { MessageScreenshot } from "./message-screenshot";
+import { fileReference, fileReferencesIn } from "../core/file-viewer";
+import { openFileInApp } from "./open-file";
+import { SignInButton } from "./sign-in-panel";
 import { TeamHealthBanner } from "./team-health-banner";
 import type { AppHubSnapshot, AppHubAction } from "../core/team/app-hub";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -29,7 +36,7 @@ import {
 import { parseStartCommand } from "../core/team/chat-command";
 import { MicButton, useVoiceInput } from "./voice-input";
 
-type ChatApi = Required<Pick<DesktopApi, "teamChat" | "sendTeamChat">> &
+type ChatApi = ManualDataApi & Required<Pick<DesktopApi, "teamChat" | "sendTeamChat">> &
   Partial<
     Pick<
       DesktopApi,
@@ -42,6 +49,12 @@ type ChatApi = Required<Pick<DesktopApi, "teamChat" | "sendTeamChat">> &
       | "teamProposalAdd"
       | "teamProposalStartItem"
       | "transcribe"
+      | "onTeamPartial"
+      | "teamKeepBuilding"
+      | "setTeamKeepBuilding"
+      | "teamAppUpdate"
+      | "restartApp"
+      | "teamRequests"
     >
   >;
 
@@ -60,6 +73,30 @@ export async function loadChatMessages(api: ChatApi, runId?: string) {
     runId ? api.teamChat(runId) : Promise.resolve([]),
   ]);
   return mergeChatMessages(project, run);
+}
+
+/** Under your message: where what you asked for stands. */
+export function RequestChip({ request }: { request: { status: string; label: string; detail: string } }) {
+  return (
+    <span className={`ui-request ui-request-${request.status}`} title={request.detail} role="status">
+      <span className="ui-request-dot" aria-hidden="true" />
+      {request.label}
+    </span>
+  );
+}
+
+/** Shown when the team's finished work has been built into a new version. */
+export function UpdateButton({ items, onRestart }: { items: string[]; onRestart: () => void }) {
+  return (
+    <button
+      type="button"
+      className="ui-update"
+      title={items.length ? `New: ${items.join("; ")}` : "The team's finished work is built and ready."}
+      onClick={onRestart}
+    >
+      Restart to update
+    </button>
+  );
 }
 
 export async function sendChatMessage(
@@ -85,6 +122,7 @@ const agentNames: Record<TeamAgentId, string> = {
   "claude-api": "Claude API",
   free: "Free model",
   teammate: "Teammate",
+  custom: "Custom agent",
 };
 
 function describeError(error: unknown) {
@@ -137,12 +175,35 @@ function inline(text: string) {
     .map((part, i) =>
       part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
         <strong key={i}>{part.slice(2, -2)}</strong>
+      ) : part.startsWith("`") && part.endsWith("`") && part.length > 2 && fileReference(part.slice(1, -1)) ? (
+        <button key={i} type="button" className="file-link" onClick={() => { const ref = fileReference(part.slice(1, -1))!; openFileInApp(ref.path, ref.line, ref.column); }}>
+          <code>{part.slice(1, -1)}</code>
+        </button>
       ) : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
         <code key={i}>{part.slice(1, -1)}</code>
       ) : (
-        part
+        withFileLinks(part, i)
       ),
     );
+}
+
+/** Plain text with file references (src/a.ts:12:5) as links that open the file. */
+function withFileLinks(text: string, key: number): React.ReactNode {
+  const refs = fileReferencesIn(text);
+  if (!refs.length) return text;
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  refs.forEach(({ start, end, ref }, n) => {
+    if (start > last) out.push(text.slice(last, start));
+    out.push(
+      <button key={`${key}-${n}`} type="button" className="file-link" onClick={() => openFileInApp(ref.path, ref.line, ref.column)}>
+        {text.slice(start, end)}
+      </button>,
+    );
+    last = end;
+  });
+  if (last < text.length) out.push(text.slice(last));
+  return <React.Fragment key={key}>{out}</React.Fragment>;
 }
 
 /**
@@ -217,7 +278,9 @@ export function TeamChat({
   initialMessages = [],
   headerActions,
   initialView = "you",
+  projectId = "preview",
 }: {
+  projectId?: string;
   api: ChatApi;
   snapshot: RunSnapshot | null | undefined;
   pending: boolean;
@@ -241,15 +304,130 @@ export function TeamChat({
   const [view, setView] = useState<ChatView>(initialView);
   const run = snapshot?.run;
   const live = !!run && !ENDED.includes(run.state);
+  const [loaded, setLoaded] = useState(initialMessages.length > 0);
   const [messages, setMessages] = useState<TeamChatMessage[]>(initialMessages);
   const [hub, setHub] = useState<AppHubSnapshot>({ needsYou: [], health: [] });
   const [hubBusy, setHubBusy] = useState<string>();
   const [draft, setDraft] = useState("");
+  // The command palette can start a command that needs more words.
+  useEffect(() => {
+    const fill = (e: Event) => {
+      setDraft(String((e as CustomEvent).detail ?? ""));
+      setTimeout(() => (document.querySelector('textarea[aria-label="Message Cobble or the team"]') as HTMLTextAreaElement | null)?.focus(), 0);
+    };
+    window.addEventListener("cobble:prefill-chat", fill);
+    return () => window.removeEventListener("cobble:prefill-chat", fill);
+  }, []);
+  const [dropFeedback, setDropFeedback] = useState("");
+  const [dropping, setDropping] = useState(false);
+  const dropFiles = React.useMemo(() => createManualDataDropHandler(api, (message, busy) => {
+    setDropFeedback(message);
+    setDropping(busy);
+  }), [api]);
+  const sendPending = useRef(false);
   // Spoken words land in the box so you can read them before sending.
   const voice = useVoiceInput(api.transcribe, (text) =>
     setDraft((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text)),
   );
   const [sending, setSending] = useState(false);
+  // The Keep building switch: the team keeps working until it is turned off.
+  const [keepOn, setKeepOn] = useState<boolean | null>(null);
+  const [keepBusy, setKeepBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const load = () =>
+      void api
+        .teamKeepBuilding?.()
+        .then((on) => active && setKeepOn(on))
+        .catch(() => undefined);
+    load();
+    const off = api.onTeam?.(load);
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, [api]);
+  // Where each thing you asked for stands, keyed by your message.
+  const [requests, setRequests] = useState<Map<string, { status: string; label: string; detail: string }>>(new Map());
+  useEffect(() => {
+    let active = true;
+    const load = () =>
+      void api
+        .teamRequests?.()
+        .then((list) => active && setRequests(new Map(list.filter((r) => r.label).map((r) => [r.messageId, r]))))
+        .catch(() => undefined);
+    load();
+    const off = api.onTeam?.(load);
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, [api]);
+  // A newer version built from the team's finished work.
+  const [update, setUpdate] = useState<{ items: string[] } | null>(null);
+  useEffect(() => {
+    let active = true;
+    const load = () =>
+      void api
+        .teamAppUpdate?.()
+        .then((ready) => active && setUpdate(ready))
+        .catch(() => undefined);
+    load();
+    const off = api.onTeam?.(load);
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, [api]);
+  async function toggleKeep() {
+    if (!api.setTeamKeepBuilding || keepBusy || keepOn === null) return;
+    setKeepBusy(true);
+    try {
+      const result = await api.setTeamKeepBuilding(!keepOn);
+      setKeepOn(result.on);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setKeepBusy(false);
+    }
+  }
+  const keepButton =
+    keepOn === null || !api.setTeamKeepBuilding ? null : (
+      <button
+        type="button"
+        className={`ui-keep${keepOn ? " on" : ""}`}
+        aria-pressed={keepOn}
+        disabled={keepBusy}
+        title={
+          keepOn
+            ? "The team keeps working through the plan and improving the product until you turn this off."
+            : "Turn on to keep the team working until you turn it off."
+        }
+        onClick={() => void toggleKeep()}
+      >
+        <span className="ui-keep-dot" aria-hidden="true" />
+        {keepBusy ? "Switching\u2026" : keepOn ? "Keep building: On" : "Keep building: Off"}
+      </button>
+    );
+  // Cobble's reply as it is being written; kept until the saved reply shows.
+  const [streaming, setStreaming] = useState("");
+  const streamDone = useRef(false);
+  useEffect(
+    () =>
+      api.onTeamPartial?.((event) => {
+        if (event.text) {
+          streamDone.current = false;
+          setStreaming(event.text);
+        } else streamDone.current = true;
+      }),
+    [api],
+  );
+  useEffect(() => {
+    if (streamDone.current || !sending) {
+      streamDone.current = false;
+      setStreaming("");
+    }
+  }, [messages, sending]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -265,7 +443,10 @@ export function TeamChat({
     const id = ++request.current;
     loadChatMessages(api, runId)
       .then((next) => {
-        if (id === request.current) setMessages(next);
+        if (id === request.current) {
+          setMessages(next);
+          setLoaded(true);
+        }
       })
       .catch((cause) => {
         if (id === request.current) setError(describeError(cause));
@@ -276,8 +457,7 @@ export function TeamChat({
     loader.current!.trigger();
   }, [api, run, snapshot]);
   useEffect(() => {
-    // A different run starts on the newest page, at once.
-    setLimit(CHAT_PAGE);
+    // Refresh the thread when the active run changes.
     load.current();
   }, [api, runId]);
   useEffect(
@@ -330,19 +510,6 @@ export function TeamChat({
 
   const [limit, setLimit] = useState(CHAT_PAGE);
   const restore = useRef<number | null>(null);
-  useEffect(() => {
-    const el = list.current;
-    if (el && restore.current === null) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
-  // After "Show earlier", keep the message you were reading where it was.
-  useLayoutEffect(() => {
-    const el = list.current;
-    if (el && restore.current !== null) {
-      el.scrollTop = el.scrollHeight - restore.current;
-      restore.current = null;
-    }
-  }, [limit]);
-
   async function refreshAfterAction(actionRequest: number) {
     if (actionRequest !== request.current) return;
     const id = ++request.current;
@@ -355,21 +522,21 @@ export function TeamChat({
   }
 
   const explicitStart = !live && parseStartCommand(draft) !== null;
-  const blocked =
-    !live &&
-    !parseControlCommand(draft) &&
-    (explicitStart ? !canStart : !canChat);
+  // Talking to Cobble always works; only starting a run needs a ready team.
+  const blocked = !live && explicitStart && !canStart;
   const hint = explicitStart ? startHint : chatHint;
   async function send() {
     const text = draft.trim();
-    if (!text || pending || sending || blocked) return;
+    if (!text || pending || sending || sendPending.current || blocked) return;
     setSending(true);
     setError("");
     const actionRequest = request.current;
+    // sendComposer empties the box at once and puts a failed draft back.
     try {
-      await sendChatMessage(api, live ? run!.id : null, text, start);
+      await sendComposer(sendPending, draft, setDraft, () =>
+        sendChatMessage(api, live ? run!.id : null, text, start),
+      );
       await refreshAfterAction(actionRequest);
-      setDraft("");
       onChanged();
     } catch (cause) {
       setError(describeError(cause));
@@ -410,7 +577,44 @@ export function TeamChat({
   const filtered = selected
     ? inView.filter((m) => participantId(m) === selected)
     : inView;
-  const { visible: shown, hidden: earlier } = pageMessages(filtered, limit);
+  const scroll = React.useMemo(
+    () => createChatScroll(projectId, view),
+    [projectId, view],
+  );
+  const pageLimit = Math.max(limit, scroll.limit(filtered.length));
+  const { visible: shown, hidden: earlier } = pageMessages(filtered, pageLimit);
+  const scrollState = useRef({ pageLimit, count: filtered.length });
+  const leavingView = useRef(false);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const capture = () =>
+      scroll.capture(el, scrollState.current.pageLimit, scrollState.current.count);
+    el.addEventListener("scroll", capture);
+    return () => {
+      if (!leavingView.current) capture();
+      leavingView.current = false;
+      el.removeEventListener("scroll", capture);
+    };
+  }, [scroll]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const layout = () => {
+      if (restore.current !== null) {
+        el.scrollTop = el.scrollHeight - restore.current;
+        restore.current = null;
+        scroll.capture(el, pageLimit, filtered.length);
+      } else scroll.layout(el, loaded, pageLimit, filtered.length);
+    };
+    layout();
+    scrollState.current = { pageLimit, count: filtered.length };
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(layout);
+    observer?.observe(el);
+    for (const child of Array.from(el.children)) observer?.observe(child);
+    return () => observer?.disconnect();
+  }, [scroll, messages, streaming, loaded, pageLimit, selected]);
   const needsNow = hub.needsYou.filter((item) => !item.id.startsWith("review:"));
   const awaiting = live && run?.state === "running" ? awaitingPlanner(messages) : false;
   const statusLine = sending ? (
@@ -420,7 +624,7 @@ export function TeamChat({
         <b />
         <b />
       </i>
-      {live ? "Sending to the team…" : "The planner is thinking…"}
+      {live ? "Cobble is replying…" : "Cobble is thinking…"}
     </span>
   ) : awaiting ? (
     <span className="ui-working">
@@ -463,6 +667,20 @@ export function TeamChat({
   );
 
   return (
+    <div
+      style={{ display: "contents" }}
+      onDragOver={(event) => {
+        if (Array.from(event.dataTransfer.types).includes("Files")) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = view === "you" ? "copy" : "none";
+        }
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        if (view === "you") void dropFiles(event);
+      }}
+    >
     <AgentChatShell
       className="agent-team-chat"
       headingId="agent-team-chat-heading"
@@ -492,6 +710,12 @@ export function TeamChat({
               aria-selected={view === key}
               className={view === key ? "ui-tab is-active" : "ui-tab"}
               onClick={() => {
+                if (key === view) return;
+                // Capture before React replaces the old tab's message layout.
+                if (list.current)
+                  scroll.capture(list.current, pageLimit, filtered.length);
+                leavingView.current = true;
+                restore.current = null;
                 setView(key);
                 setSelected(null);
                 setLimit(CHAT_PAGE);
@@ -505,7 +729,19 @@ export function TeamChat({
       participants={people}
       selected={selected}
       onSelect={setSelected}
-      status={statusLine}
+      status={
+        keepButton && view === "you" ? (
+          <div className="ui-status-row">
+            <span>{statusLine}</span>
+            {update && api.restartApp ? (
+              <UpdateButton items={update.items} onRestart={() => void api.restartApp!()} />
+            ) : null}
+            {keepButton}
+          </div>
+        ) : (
+          statusLine
+        )
+      }
       banner={
         view === "team" ? undefined :
         // Only what needs the user now; "review later" items stay in the
@@ -559,7 +795,6 @@ export function TeamChat({
               rows={1}
               maxLength={4000}
               value={draft}
-              disabled={!live && !canChat}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
@@ -581,6 +816,15 @@ export function TeamChat({
               <span>{explicitStart ? "Start run" : "Send"}</span>
             </button>
           </form>
+          <p className="small ui-data-hint">
+            Drop CSV or text files here to add data. To paste data, type
+            {" "}<code>this is data for &lt;name&gt;:</code>, then a new line and your text. Press Send to add it.
+          </p>
+          {dropFeedback && (
+            <p role={dropping ? "status" : "alert"} className={dropping ? "small" : "error"}>
+              {dropFeedback}
+            </p>
+          )}
           {voice.error && (
             <p role="alert" className="error">
               {voice.error}
@@ -619,7 +863,7 @@ export function TeamChat({
               onClick={() => {
                 const el = list.current;
                 restore.current = el ? el.scrollHeight - el.scrollTop : null;
-                setLimit((value) => value + CHAT_PAGE);
+                setLimit(pageLimit + CHAT_PAGE);
               }}
             >
               Show earlier ({earlier} more)
@@ -690,13 +934,23 @@ export function TeamChat({
                   }}
                 />
               ) : message.author === "agent" ? (
-                <ClampedMessage
-                  text={message.text}
-                  render={(text) => <ChatText text={text} />}
-                />
+                <>
+                  <ClampedMessage
+                    text={message.text}
+                    render={(text) => <ChatText text={text} />}
+                  />
+                  <AnswerSources message={message} />
+                </>
               ) : (
-                <ChatText text={message.text} />
+                <>
+                  <ChatText text={message.text} />
+                  {view === "you" && message.author === "user" && requests.get(message.id) ? (
+                    <RequestChip request={requests.get(message.id)!} />
+                  ) : null}
+                </>
               )}
+              <MessageScreenshot message={message} />
+              {message.author !== "user" ? <SignInButton text={message.text} /> : null}
             </ChatMessageRow>
           </li>
         ))}
@@ -796,8 +1050,19 @@ export function TeamChat({
             </div>
           </li>
         ))}
+        {streaming && view === "you" && (
+          <li className="agent-team-chat-message is-agent ui-streaming">
+            <ChatMessageRow name="Cobble" tone="agent" role="cobble" time="now">
+              <div aria-live="polite">
+                <ChatText text={streaming} />
+                <span className="ui-caret" aria-hidden="true" />
+              </div>
+            </ChatMessageRow>
+          </li>
+        )}
       </ol>
     </AgentChatShell>
+    </div>
   );
 }
 
@@ -1116,4 +1381,40 @@ export function localTime(iso: string): string {
 /** Replaces ISO timestamps inside a sentence with local times. */
 export function readableTimes(text: string): string {
   return text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g, localTime);
+}
+
+/** Short name for a numbered source: a file and line, or what kind of record it is. */
+export function sourceLabel(text: string): string {
+  const doc = /^From ([^:]+:\d+):/.exec(text);
+  if (doc) return doc[1]!;
+  const head = text.split(":")[0]!;
+  return head.length > 48 ? `${head.slice(0, 47)}…` : head;
+}
+export function confidenceWord(value: number): string {
+  return value >= 0.75 ? "high" : value >= 0.45 ? "medium" : "low";
+}
+/** Under Cobble's answers: the sources it used and how sure it is. */
+export function AnswerSources({ message }: { message: TeamChatMessage }) {
+  const sources = message.sources ?? [];
+  if (!sources.length && message.confidence === undefined) return null;
+  return (
+    <details className="ui-sources">
+      <summary>
+        {sources.length
+          ? `Sources: ${sources.map((s) => `${s.id} ${sourceLabel(s.text)}`).join(" · ")}`
+          : "No sources used"}
+        {message.confidence !== undefined &&
+          ` — confidence ${confidenceWord(message.confidence)}`}
+      </summary>
+      {sources.length > 0 && (
+        <ol>
+          {sources.map((s) => (
+            <li key={s.id}>
+              <strong>{s.id}</strong> {s.text}
+            </li>
+          ))}
+        </ol>
+      )}
+    </details>
+  );
 }

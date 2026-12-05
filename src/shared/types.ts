@@ -1,3 +1,24 @@
+export type ProjectStarter = "empty" | "node-typescript" | "react-vite" | "python";
+export type ProjectSetupInput =
+  | { kind: "new"; folder: string; name: string; description: string; starter: ProjectStarter }
+  | { kind: "import-local"; folder: string; name: string }
+  | { kind: "import-github"; folder: string; name: string; url: string };
+export interface ProjectMap {
+  languages: string[];
+  folders: { path: string; description: string }[];
+  entryPoints: string[];
+  commands: { run: string[]; build: string[]; test: string[] };
+  overview: string;
+}
+export interface ProjectSetupResult { teamId?: string; workspace: string; name: string; plan: string; map: ProjectMap }
+
+import type { CustomAgentConfig } from "../core/team/custom-agents";
+export type { CustomAgentConfig } from "../core/team/custom-agents";
+export interface CustomAgentsPageState {
+  file: string;
+  agents: CustomAgentConfig[];
+  error?: string;
+}
 import type { AppHubSnapshot, AppHubAction } from "../core/team/app-hub";
 import type { UsageLimitsView } from "./usage-view";
 import type { AgentLimitConfig } from "../core/team/usage-limits";
@@ -77,6 +98,11 @@ export interface AutopilotOptions {
   checkCommand?: string;
   shareDependencies?: boolean;
   budget?: Partial<TeamBudget>;
+  /**
+   * Pilot only: when the plan is done, wait for new work until the end date
+   * instead of stopping. On when Pilot is started from the app or the chat.
+   */
+  keepWaiting?: boolean;
 }
 
 export interface AutopilotStatus {
@@ -573,7 +599,27 @@ export interface IntegrationDiagnostics {
   bridge: { state: IdeStatus["state"]; editor?: string; agent?: string };
   limitations: string[];
 }
+export type TeamGitResult = { ok: true; overview: import("../core/git-hub").GitOverview } | { ok: false; error: string };
+export type TeamPullRequestsResult = { ok: true; pullRequests: import("../core/git-hub").PullRequest[] } | { ok: false; error: string };
+
+export type { ResearchTopic, ResearchFinding } from "../core/research/topics";
+export type ResearchFindingOutcome =
+  | { kind: "plan-item"; planItemId: string; label: string }
+  | { kind: "merged-change"; commit: string; label: string };
+export interface ResearchPageFinding extends ResearchFinding {
+  pinned: boolean;
+  dismissed: boolean;
+  outcomes: ResearchFindingOutcome[];
+}
+import type { ResearchFinding, ResearchTopic } from "../core/research/topics";
+export interface ResearchPageState {
+  topics: ResearchTopic[];
+  findings: ResearchPageFinding[];
+}
 export interface DesktopApi {
+  researchPage(projectId: string): Promise<ResearchPageState>;
+  setResearchFindingPinned(projectId: string, findingId: string, pinned: boolean): Promise<ResearchPageState>;
+  dismissResearchFinding(projectId: string, findingId: string): Promise<ResearchPageState>;
   integrationDiagnostics(): Promise<IntegrationDiagnostics>;
   createBackup(): Promise<{
     path: string;
@@ -581,6 +627,66 @@ export interface DesktopApi {
     sameDeviceOnly: true;
   } | null>;
   restoreBackupCopy(): Promise<{ path: string; offline: true } | null>;
+  /** Each agent's health with its fixes. */
+  agentHealth?(refresh?: boolean): Promise<import("../core/agent-health").AgentHealthRow[]>;
+  giveRolesTo?(from: string, to: string): Promise<string[]>;
+  /** App, daemon and run logs, newest first, with secrets removed. */
+  logs?(filter?: import("../core/logs").LogFilter): Promise<import("../core/logs").LogEntry[]>;
+  /** The bell: what needs you or finished, grouped by kind. */
+  notifications?(): Promise<{ unread: number; groups: import("../core/notifications").NotificationGroup[] }>;
+  markNotificationsRead?(which?: { ids?: string[]; kind?: string }): Promise<{ unread: number; groups: import("../core/notifications").NotificationGroup[] }>;
+  onNotifications?(callback: () => void): () => void;
+  /** The screen the user was on, so a crash reopens it. */
+  uiState?(): Promise<{ tab?: string; panels?: string[] }>;
+  setUiState?(state: { tab?: string; panels?: string[] }): Promise<{ tab?: string; panels?: string[] }>;
+  /** The app's first screen is up (background work starts; startup time is measured). */
+  firstScreen?(): Promise<number | null>;
+  /** Files in the app (read-only). */
+  projectFileTree?(): Promise<import("../core/file-viewer").TreeNode[]>;
+  readProjectFile?(path: string): Promise<import("../core/file-viewer").FileView>;
+  findSymbols?(query: string): Promise<import("../core/file-viewer").SymbolHit[]>;
+  /** What the command palette searches. */
+  paletteSource?(): Promise<import("../core/palette").PaletteSource>;
+  /** Opens a project file in its default app (only files inside the project). */
+  openProjectFile?(path: string): Promise<string>;
+  /** The local stage: the last run of each commit, and running it now. */
+  stageReports?(): Promise<import("../core/service").StageReport[]>;
+  runStage?(): Promise<{ passed: boolean; failures: string[]; commit: string; notes: string[] }>;
+  /** The first-run guide. */
+  onboarding?(refresh?: boolean): Promise<import("../core/onboarding").OnboardingView>;
+  startDemoPlan?(): Promise<string[]>;
+  finishOnboarding?(): Promise<void>;
+  /** Opens a project file at a line in the user's editor; false when no editor is known. */
+  openInEditor?(path: string, line?: number, column?: number): Promise<boolean>;
+  /** See changes before they reach your app. */
+  runChanges?(runId: string): Promise<import("../core/service-review").RunChanges>;
+  heldRuns?(): Promise<string[]>;
+  holdForReview?(): Promise<boolean>;
+  setHoldForReview?(on: boolean): Promise<boolean>;
+  approveRun?(runId: string): Promise<string>;
+  rejectRun?(runId: string, note: string): Promise<string>;
+  /** Run and ship. */
+  runSettings?(): Promise<import("../core/run-ship").RunSettings>;
+  saveRunSettings?(patch: { run?: string; build?: string; test?: string; output?: string }): Promise<import("../core/run-ship").RunSettings>;
+  deployTargets?(check?: boolean): Promise<{ target: import("../core/run-ship").DeployTarget; name: string; variables: string[]; signedIn?: boolean; last?: import("../core/run-ship").DeployRecord }[]>;
+  deploys?(): Promise<import("../core/run-ship").DeployRecord[]>;
+  deploy?(target: import("../core/run-ship").DeployTarget, mode: import("../core/run-ship").DeployMode): Promise<import("../core/run-ship").DeployRecord>;
+  rollback?(target: import("../core/run-ship").DeployTarget): Promise<import("../core/run-ship").DeployRecord>;
+  /** Live preview of the project. */
+  startPreview?(): Promise<import("../core/preview").PreviewStatus>;
+  previewStatus?(): Promise<import("../core/preview").PreviewStatus>;
+  savePreviewCommand?(command: string): Promise<string>;
+  previewPanel?(action: { kind: "close" | "expand" | "restore" | "reload" | "browser" } | { kind: "resize"; width: number }): Promise<{ open: boolean; expanded: boolean; width: number; url?: string }>;
+  onPreviewPanel?(callback: (state: { open: boolean; expanded: boolean; width: number; url?: string }) => void): () => void;
+  /** The Memory page: what the team has learned about the project. */
+  memoryPage?(): Promise<import("../core/service-app").MemoryPage>;
+  forgetLesson?(id: string): Promise<boolean>;
+  addLesson?(text: string): Promise<boolean>;
+  /** Release notes of the versions Cobble built, newest first. */
+  whatsNew?(): Promise<{ commit: string; previous: string; at: string; items: string[] }[]>;
+  /** Settings, rules, lessons, data sources and work record, without secrets. */
+  exportSettings?(): Promise<{ path: string; bytes: number } | null>;
+  importSettings?(): Promise<{ settings: number; rows: Record<string, number>; skipped: string[] } | null>;
   maintenance(days?: number): Promise<{
     days: number;
     cutoff: string;
@@ -597,6 +703,7 @@ export interface DesktopApi {
   ): Promise<{ removedBatches: number; removedSourceBytes: number } | null>;
   state(): Promise<AppState>;
   action(action: ExtendedAction): Promise<AppState>;
+  setupProject(input: ProjectSetupInput): Promise<ProjectSetupResult>;
   chooseWorkspace(): Promise<string | null>;
   onChange(callback: (state: AppState) => void): () => void;
   open(tab?: Tab, startVoice?: boolean): Promise<void>;
@@ -627,7 +734,7 @@ export interface DesktopApi {
     agent: "claude" | "cursor" | "gemini",
     remove?: boolean,
   ): Promise<void>;
-  // Agent Team (docs/AGENT-TEAM-PLAN.md). Optional so older test doubles still type-check.
+  // Agent Team (docs/internal/AGENT-TEAM-PLAN.md). Optional so older test doubles still type-check.
   setTeamMaxCost?(runId: string, usd: number | null): Promise<RunSnapshot>;
   teamUsageLimits?(): Promise<UsageLimitsView>;
   teamBuildPlan?(): Promise<import("../core/team/build-plan").BuildPlanView>;
@@ -648,6 +755,9 @@ export interface DesktopApi {
     role: TeamRole,
     agent: TeamAgentId | null,
   ): Promise<Partial<Record<TeamRole, TeamAgentId>>>;
+  customAgents?(): Promise<CustomAgentsPageState>;
+  saveCustomAgents?(agents: CustomAgentConfig[]): Promise<CustomAgentsPageState>;
+  testCustomAgent?(name: string): Promise<AgentDetection>;
   detectTeamAgents?(): Promise<AgentDetection[]>;
   testTeamAgent?(agent: TeamAgentId): Promise<{
     ok: boolean;
@@ -701,9 +811,17 @@ export interface DesktopApi {
     agent?: TeamAgentId,
   ): Promise<AgentRoomView>;
   sayInAgentRoom?(runId: string, message: string): Promise<AgentRoomView>;
+  teamGit?(teamId: string): Promise<TeamGitResult>;
+  teamPullRequests?(teamId: string): Promise<TeamPullRequestsResult>;
+  teamFixCi?(teamId: string, number: number): Promise<string>;
+  teamFixReviewComments?(teamId: string, number: number): Promise<string>;
+  teamOpenPullRequest?(teamId: string, input: { head: string; base?: string; confirmed: true }): Promise<string>;
   /** Team Chat of a run, oldest first. */
   teamChat?(runId: string): Promise<TeamChatMessage[]>;
   /** Sends to a live run or the project planner; explicit start commands start runs. */
+  teamAddManualData?(input: { name: string; content: string; format: "csv" | "text" }): Promise<{
+    sourceId: string; name: string; added: number; receivedAt: string; message: string;
+  }>;
   sendTeamChat?(
     runId: string | null,
     message: string,
@@ -768,6 +886,15 @@ export interface DesktopApi {
   openTeamTerminal?(runId: string, taskId?: string): Promise<void>;
   /** Phone alerts through ntfy. */
   phoneNotify?(): Promise<PhoneNotifyView>;
+  /** Keep building: the team keeps working until switched off. */
+  teamKeepBuilding?(): Promise<boolean>;
+  setTeamKeepBuilding?(on: boolean): Promise<{ on: boolean; message: string }>;
+  /** A newer Cobble built from the team's finished work, waiting for a restart. */
+  teamAppUpdate?(): Promise<{ commit: string; at: string; items: string[] } | null>;
+  /** Restarts Cobble on the new version. */
+  restartApp?(): Promise<void>;
+  /** What you asked for in Your chat and where each stands. */
+  teamRequests?(): Promise<{ id: string; messageId: string; status: string; label: string; detail: string }[]>;
   setPhoneNotify?(patch: {
     enabled?: boolean;
     server?: string;
@@ -775,6 +902,14 @@ export interface DesktopApi {
   }): Promise<PhoneNotifyView>;
   testPhoneNotify?(): Promise<PhoneNotifyView>;
   onTeam?(callback: (runId: string | null) => void): () => void;
+  /** Starts an agent's own sign-in; its link opens in the side window. */
+  signInStart?(agent: string): Promise<{ agent: string; url: string }>;
+  signInPanel?(action: { kind: "close" | "expand" | "restore" | "browser" } | { kind: "resize"; width: number }): Promise<SignInPanelView>;
+  onSignInPanel?(callback: (state: SignInPanelView) => void): () => void;
+  /** Cobble's reply as it is being written ("" when it is finished). */
+  onTeamPartial?(
+    callback: (event: { teamId: string; text: string }) => void,
+  ): () => void;
   onTeamAttention?(
     callback: (event: {
       runId: string;
@@ -807,3 +942,12 @@ export type RoadmapProposal = {
   items: string[];
   rejected: { line: string; reason: string }[];
 };
+
+/** The sign-in side window, as the app's screen sees it. */
+export interface SignInPanelView {
+  open: boolean;
+  expanded: boolean;
+  width: number;
+  agent?: string;
+  url?: string;
+}

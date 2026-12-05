@@ -4,6 +4,28 @@ import { mkdtemp, readFile, writeFile, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Store } from "./store";
+import { Store as CobbleStore } from "./store";
+import { TeamStore } from "./team/team-store";
+
+let ownSchema: Map<string, string | null> | undefined;
+/** The views and triggers a fresh Cobble database has, by type and name. */
+function cobbleSchema(): Map<string, string | null> {
+  if (ownSchema) return ownSchema;
+  const fresh = new CobbleStore(":memory:");
+  try {
+    new TeamStore(fresh);
+    ownSchema = new Map(
+      (
+        fresh.db
+          .prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger','view')")
+          .all() as { type: string; name: string; sql: string | null }[]
+      ).map((r) => [`${r.type}:${r.name}`, r.sql]),
+    );
+  } finally {
+    fresh.db.close();
+  }
+  return ownSchema;
+}
 
 const LIMIT = 256 * 1024 * 1024;
 const FORMAT = "cobble-local-backup-v1";
@@ -32,15 +54,15 @@ function validate(db: DatabaseSync) {
     if (row?.type !== "table")
       throw new Error("This is not a supported Cobble database");
   }
-  // Avoid running triggers or views from a substituted database during recovery.
-  if (
-    db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1",
-      )
-      .get()
-  )
-    throw new Error("Unexpected executable schema in backup");
+  // Avoid running triggers or views from a substituted database during
+  // recovery: only Cobble's own views and triggers, exactly as Cobble creates
+  // them, are allowed.
+  const own = cobbleSchema();
+  for (const row of db
+    .prepare("SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger','view')")
+    .all() as { type: string; name: string; sql: string | null }[])
+    if (own.get(`${row.type}:${row.name}`) !== row.sql)
+      throw new Error("Unexpected executable schema in backup");
   for (const table of [
     "settings",
     "teams",

@@ -17,7 +17,7 @@ import {
  *
  * The flags below follow each provider's documented headless mode. They have
  * NOT been verified against a live installation yet; see
- * docs/AGENT-TEAM-DELIVERY.md for the live checklist.
+ * docs/internal/AGENT-TEAM-DELIVERY.md for the live checklist.
  */
 import { spawn, execFile } from "node:child_process";
 import { access, constants } from "node:fs/promises";
@@ -47,6 +47,11 @@ export interface AdapterRunInput {
   signal?: AbortSignal;
   /** Worker tasks only: which task this is (used by the teammate adapter). */
   task?: { teamId: string; runId: string; taskId: string; role: TeamRole };
+  /**
+   * Receives the reply so far while the agent writes it (CLIs that can
+   * stream). Display only: the final reply still comes from the result.
+   */
+  onText?: (textSoFar: string) => void;
 }
 export interface AdapterResult {
   sessionId?: string;
@@ -176,6 +181,10 @@ export interface CliSpec {
   parse(stdout: string): { finalText: string; sessionId?: string };
   /** Extracts reported token numbers; undefined when unavailable. Never throws. */
   parseUsage?(stdout: string): TeamUsage | undefined;
+  /** The reply text written so far, from partial output; never throws. */
+  streamText?(stdout: string): string | undefined;
+  /** Which arguments are allowed (default: Cobble's strict built-in rule). */
+  safeArg?: RegExp;
 }
 
 export function cliUsage(
@@ -278,7 +287,7 @@ export class CliAdapter implements AgentAdapter {
   }
   private launch(file: string, args: string[], cwd: string) {
     for (const arg of args)
-      if (!SAFE_ARG.test(arg)) throw new Error(`Unsafe agent argument: ${arg}`);
+      if (!(this.spec.safeArg ?? SAFE_ARG).test(arg)) throw new Error(`Unsafe agent argument: ${arg}`);
     const ext = extname(file).toLowerCase();
     if (process.platform === "win32" && (ext === ".cmd" || ext === ".bat"))
       // npm installs Windows CLIs as .cmd shims, which need cmd.exe. Every
@@ -335,8 +344,19 @@ export class CliAdapter implements AgentAdapter {
     child.stdin?.end(input.prompt);
     const onAbort = () => killTree(child.pid);
     input.signal?.addEventListener("abort", onAbort, { once: true });
+    const stream =
+      input.onText && this.spec.streamText
+        ? (stdout: string) => {
+            try {
+              const text = this.spec.streamText!(stdout);
+              if (text) input.onText!(text);
+            } catch {
+              /* Streaming is display only. */
+            }
+          }
+        : undefined;
     try {
-      const out = await collect(child, input.timeoutMs);
+      const out = await collect(child, input.timeoutMs, undefined, stream);
       const parsed = this.spec.parse(out.stdout);
       const failure =
         out.code === 0
@@ -372,6 +392,7 @@ function collect(
   child: ReturnType<typeof spawn>,
   timeoutMs: number,
   maxBytes: number = ADAPTER_LIMITS.stdoutBytes,
+  onStdout?: (stdoutSoFar: string) => void,
 ): Promise<{
   code: number;
   stdout: string;
@@ -386,7 +407,10 @@ function collect(
       acc.length >= maxBytes
         ? acc
         : (acc + chunk.toString("utf8")).slice(0, maxBytes);
-    child.stdout?.on("data", (c: Buffer) => (stdout = cap(stdout, c)));
+    child.stdout?.on("data", (c: Buffer) => {
+      stdout = cap(stdout, c);
+      onStdout?.(stdout);
+    });
     child.stderr?.on("data", (c: Buffer) => (stderr = cap(stderr, c)));
     const timer = setTimeout(() => {
       timedOut = true;
@@ -482,7 +506,9 @@ export const claudeSpec: CliSpec = {
     ...modelArgs(input, "--model"),
     "-p",
     "--output-format",
-    "json",
+    ...(input.onText
+      ? ["stream-json", "--verbose", "--include-partial-messages"]
+      : ["json"]),
     "--permission-mode",
     input.readOnly
       ? "plan"
@@ -499,6 +525,18 @@ export const claudeSpec: CliSpec = {
       sessionId:
         typeof value.session_id === "string" ? value.session_id : undefined,
     };
+  },
+  streamText(stdout) {
+    let text = "";
+    for (const event of jsonLines(stdout)) {
+      const inner = object(event.event);
+      const delta = object(inner?.delta);
+      if (event.type === "stream_event" && inner?.type === "message_start")
+        text = "";
+      if (delta?.type === "text_delta" && typeof delta.text === "string")
+        text += delta.text;
+    }
+    return text || undefined;
   },
 };
 
@@ -574,12 +612,71 @@ export const codexSpec: CliSpec = {
     }
     return { finalText: finalText || stdout, sessionId };
   },
+  streamText(stdout) {
+    let done = "";
+    let partial = "";
+    for (const event of jsonLines(stdout)) {
+      const item = object(event.item);
+      const msg = object(event.msg);
+      if (item?.type === "agent_message" && typeof item.text === "string") {
+        done = item.text;
+        partial = "";
+      } else if (
+        (msg?.type === "agent_message_delta" || event.type === "agent_message_delta") &&
+        typeof (msg?.delta ?? event.delta) === "string"
+      )
+        partial += String(msg?.delta ?? event.delta);
+    }
+    return partial || done || undefined;
+  },
 };
 
-/** Gemini CLI: `gemini -p ... --output-format json`; stdin is appended. */
+/** Only documented Gemini JSONL events; malformed/partial lines are ignored. */
+function geminiEvents(stdout: string): Record<string, unknown>[] {
+  return jsonLines(stdout).filter((event) =>
+    ["init", "message", "tool_use", "tool_result", "error", "result"].includes(
+      event.type as string,
+    ),
+  );
+}
+
+function geminiText(events: Record<string, unknown>[]): string {
+  let text = "";
+  for (const event of events)
+    if (
+      event.type === "message" &&
+      event.role === "assistant" &&
+      event.delta === true &&
+      typeof event.content === "string"
+    )
+      text += event.content;
+  return text;
+}
+
+/** Gemini CLI: JSON or stream-json output; stdin is appended. */
 export const geminiSpec: CliSpec = {
   parseRateLimit: parseGenericRateLimit,
   parseUsage(stdout) {
+    // Stream results have flat totals, unlike plain JSON's stats.models tokens.
+    // Verified against google-gemini/gemini-cli packages/core/src/output/
+    // types.ts and stream-json-formatter.ts (2026-11-21).
+    const result = geminiEvents(stdout).findLast((e) => e.type === "result");
+    if (result) {
+      const tokens = reportedTokens(result.stats, [
+        "input_tokens",
+        "cached",
+        "output_tokens",
+      ]);
+      if (!tokens) return undefined;
+      const [input, cached, output] = tokens;
+      return {
+        ...emptyUsage(),
+        calls: 1,
+        inputTokens: Math.max(0, input - cached),
+        cacheReadTokens: cached,
+        outputTokens: output,
+      };
+    }
     const models = object(object(object(lastJson(stdout))?.stats)?.models);
     if (!models) return undefined;
     const usage = { ...emptyUsage(), calls: 1 };
@@ -608,7 +705,7 @@ export const geminiSpec: CliSpec = {
     "-p",
     "Follow the task given on standard input.",
     "--output-format",
-    "json",
+    input.onText ? "stream-json" : "json",
     // Task worktrees live in Cobble's app data and are never in Gemini's
     // trusted list; without this Gemini silently drops the approval mode.
     "--skip-trust",
@@ -617,6 +714,17 @@ export const geminiSpec: CliSpec = {
     input.readOnly ? "plan" : input.fullAccess ? "yolo" : "auto_edit",
   ],
   parse(stdout) {
+    const events = geminiEvents(stdout);
+    if (events.length) {
+      const init = events.findLast((e) => e.type === "init");
+      // ResultEvent contains status/stats, not response text. The completed
+      // assistant message deltas are the authoritative streamed reply.
+      return {
+        finalText: geminiText(events),
+        sessionId:
+          typeof init?.session_id === "string" ? init.session_id : undefined,
+      };
+    }
     const value = lastJson(stdout);
     if (!value) return { finalText: stdout };
     return {
@@ -624,6 +732,9 @@ export const geminiSpec: CliSpec = {
       sessionId:
         typeof value.session_id === "string" ? value.session_id : undefined,
     };
+  },
+  streamText(stdout) {
+    return geminiText(geminiEvents(stdout)) || undefined;
   },
 };
 

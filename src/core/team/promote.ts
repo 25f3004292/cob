@@ -31,6 +31,10 @@ export interface PromoteStepResult {
   output: string;
   retriedFiles?: string[];
   failedFiles?: string[];
+  /** Test files that also failed before this work, so they did not block. */
+  alreadyFailing?: string[];
+  /** Only these test files ran (the ones related to the change). */
+  targeted?: string[];
 }
 export interface PromoteResult {
   status: "promoted" | "up_to_date" | "failed" | "refused";
@@ -66,6 +70,13 @@ export async function promote(opts: {
     signal?: AbortSignal,
   ) => Promise<{ passed: boolean; output: string }>;
   signal?: AbortSignal;
+  /** Compare failing tests with the version before (default on). */
+  baseline?: boolean;
+  /**
+   * The test files related to the changed files, or null to run the whole
+   * suite (for example when the change is large).
+   */
+  targetedTests?: (changed: string[], cwd: string) => Promise<string[] | null>;
 }): Promise<PromoteResult> {
   const git = async (...args: string[]) => {
     const { stdout } = await exec(
@@ -101,6 +112,34 @@ export async function promote(opts: {
     checkAbort();
     return checked;
   };
+  // Runs test files on the version before this work, in its own worktree.
+  const failingBefore = async (files: string[]): Promise<string[]> => {
+    const basePath = join(
+      opts.worktreeRoot,
+      `promote-base-${result.from!.slice(0, 8)}-${randomBytes(3).toString("hex")}`,
+    );
+    const failing: string[] = [];
+    try {
+      await git("worktree", "add", "--detach", basePath, result.from!);
+      await worktrees.linkDependencies(basePath);
+      for (const file of files) {
+        checkAbort();
+        const checked = await (
+          opts.run ?? ((c, cwd, s) => runCheck(c, cwd, CHECK_LIMITS.timeoutMs, s))
+        )(steps.testFile(file), basePath, opts.signal);
+        if (!checked.passed) failing.push(file);
+      }
+    } catch {
+      return [];
+    } finally {
+      await worktrees.unlinkDependencies(basePath).catch(() => undefined);
+      await git("worktree", "remove", "--force", basePath).catch(async () => {
+        await rm(basePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
+        await git("worktree", "prune").catch(() => undefined);
+      });
+    }
+    return failing;
+  };
   const checkout = async () => {
     let current = "";
     let inRepo = false;
@@ -120,9 +159,15 @@ export async function promote(opts: {
         inRepo = true;
       }
     }
-    if (inRepo && (await git("status", "--porcelain")))
+    // Only edits to tracked files block promotion. Untracked files (editor or
+    // tool settings, scratch files) are left alone: the fast-forward below
+    // refuses on its own if it would overwrite one.
+    if (
+      inRepo &&
+      (await git("status", "--porcelain", "--untracked-files=no"))
+    )
       throw new Error(
-        "Workspace is dirty; promotion requires a clean workspace",
+        "Workspace is dirty: tracked files have uncommitted changes; commit or stash them before promotion",
       );
     return inRepo;
   };
@@ -172,27 +217,45 @@ export async function promote(opts: {
     );
     await git("worktree", "add", "--detach", path, sha);
     await worktrees.linkDependencies(path);
+    // Only the tests related to what changed, when the change is small.
+    let targeted: string[] | null = null;
+    if (opts.targetedTests) {
+      const changed = (await git("diff", "--name-only", `${old}..${sha}`).catch(() => ""))
+        .split(/\r?\n/)
+        .filter(Boolean);
+      targeted = await opts.targetedTests(changed, path).catch(() => null);
+    }
+    const testAll =
+      targeted === null
+        ? steps.testAll
+        : targeted.length
+          ? steps.testFile(targeted.join('" "'))
+          : "";
     for (const name of [
       "typecheck",
       "tests",
       "build",
       ...(opts.smoke ? ["smoke" as const] : []),
     ] as const) {
-      const step: PromoteStepResult = {
-        name,
-        ...(await run(name === "tests" ? steps.testAll : steps[name])),
-      };
+      const step: PromoteStepResult =
+        name === "tests" && targeted !== null && !targeted.length
+          ? { name, passed: true, output: "No tests are related to this change." }
+          : {
+              name,
+              ...(await run(name === "tests" ? testAll : steps[name])),
+              ...(name === "tests" && targeted ? { targeted } : {}),
+            };
       result.steps.push(step);
       if (name === "tests" && !step.passed) {
         step.retriedFiles = [];
         step.failedFiles = [];
         const outputs: string[] = [];
-        const files = (
-          await readdir(join(path, steps.testDir), { withFileTypes: true })
-        )
-          .filter((f) => f.isFile() && /\.test\.ts$/.test(f.name))
-          .map((f) => join(steps.testDir, f.name).replaceAll("\\", "/"))
-          .sort();
+        const files =
+          targeted ??
+          (await readdir(join(path, steps.testDir), { withFileTypes: true }))
+            .filter((f) => f.isFile() && /\.test\.ts$/.test(f.name))
+            .map((f) => join(steps.testDir, f.name).replaceAll("\\", "/"))
+            .sort();
         for (const file of files) {
           if ((await run(steps.testFile(file))).passed) continue;
           const retry = await run(steps.testFile(file));
@@ -200,6 +263,20 @@ export async function promote(opts: {
           else {
             step.failedFiles.push(file);
             outputs.push(`== ${file} ==\n${retry.output}`);
+          }
+        }
+        // Only failures the new work causes block: a test that also fails
+        // on the current version (before this work) is reported, not fatal.
+        if (step.failedFiles.length && opts.baseline !== false) {
+          const before = await failingBefore(step.failedFiles);
+          if (before.length) {
+            step.alreadyFailing = before;
+            step.failedFiles = step.failedFiles.filter((f) => !before.includes(f));
+            const kept = new Set(step.failedFiles);
+            for (let i = outputs.length - 1; i >= 0; i--) {
+              const name = /^== (.+) ==/.exec(outputs[i]!)?.[1];
+              if (name && !kept.has(name)) outputs.splice(i, 1);
+            }
           }
         }
         step.passed = files.length > 0 && step.failedFiles.length === 0;
@@ -237,7 +314,8 @@ export async function promote(opts: {
       await git("merge", "--ff-only", "--no-verify", sha);
     } else await git("update-ref", `refs/heads/${result.target}`, sha, old);
     result.status = "promoted";
-    result.message = `Promoted ${source} ${sha.slice(0, 7)} to ${result.target}`;
+    const before = result.steps.flatMap((step) => step.alreadyFailing ?? []);
+    result.message = `Promoted ${source} ${sha.slice(0, 7)} to ${result.target}${before.length ? ` (these tests were already failing before this work and did not block it: ${before.join(", ")})` : ""}`;
   } catch (error) {
     if (opts.signal?.aborted) result.status = "failed";
     result.message = String(

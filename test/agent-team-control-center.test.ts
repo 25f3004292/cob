@@ -49,7 +49,7 @@ test("control commands and wording variants", () => {
       "how are we doing",
       "Hey Cobble, PLEASE status now!",
     ],
-    queue: ["queue", "backlog", "what's next", "show queue"],
+    queue: ["queue", "backlog", "show queue"],
     help: ["help", "commands", "?"],
     stop: [
       "stop",
@@ -74,7 +74,11 @@ test("control commands and wording variants", () => {
       assert.ok(describeControlCommand(command!));
     }
   for (const verb of ["start autopilot", "run autopilot", "autopilot start"]) {
-    assert.deepEqual(parse(verb), { kind: "autopilot", parallel: 1 });
+    // Plain "start autopilot" turns Keep building on (it stays on).
+    assert.deepEqual(
+      parse(verb),
+      verb === "start autopilot" ? { kind: "keep-building", on: true } : { kind: "autopilot", parallel: 1 },
+    );
     for (let n = 1; n <= 4; n++)
       for (const arg of [`${n} at a time`, `x${n}`, `with ${n}`]) {
         const command = parse(`${verb} ${arg}`)!;
@@ -1034,16 +1038,16 @@ test("greetings and 'tell me' still get the instant status", () => {
     assert.deepEqual(parse(text), { kind: "status", details: false }, text);
 });
 
-test("continue with nothing stopped resumes paused runs and explains usage-limit waits", async () => {
+test("continue with nothing stopped resumes every paused run, including ones waiting for a limit", async () => {
   const f = controlFixture();
   try {
     f.teamStore.saveRun({ id: "mine", teamId: f.team.id, state: "paused", goal: "A", updatedAt: new Date().toISOString() } as TeamRun);
     f.teamStore.saveRun({ id: "limited", teamId: f.team.id, state: "paused", goal: "B", retryAt: "2026-11-20T00:45:00.000Z", updatedAt: new Date().toISOString() } as TeamRun);
     const done = await confirmCommand(f, "continue");
-    assert.match(done.control!.result!, /Resumed 1 paused run\./);
-    assert.match(done.control!.result!, /1 run waits for a usage limit until .* and resumes on its own\./);
+    assert.match(done.control!.result!, /Resumed 2 paused runs\./);
+    assert.match(done.control!.result!, /It was waiting for a usage limit, so it tries again now/);
     assert.equal(f.teamStore.run("mine")!.state, "running");
-    assert.equal(f.teamStore.run("limited")!.state, "paused");
+    assert.equal(f.teamStore.run("limited")!.state, "running");
     assert.doesNotMatch(done.control!.result!, /no stopped session/);
   } finally {
     f.store.close();
@@ -1069,10 +1073,11 @@ test("questions about limits get a direct answer from usage data", async () => {
     now,
   );
   const lines = text.split("\n");
-  assert.equal(lines[0], "1 agent is at the limit (Cobble stops new work at 95%).");
-  assert.match(lines[1]!, /^Codex: at its limit, 132% of its 5-hour limit \(estimated\)\. New work waits until /);
-  assert.match(lines[2]!, /^Claude: 12% of its 5-hour limit, resets at /);
-  assert.equal(lines.length, 3, "unused agents without usage are left out");
+  assert.equal(lines[0], "1 agent is at the limit.");
+  assert.match(lines[1]!, /^Codex: at its limit \(it said so\)\. New work waits until /);
+  assert.match(lines[2]!, /^Claude: 12% of its 5-hour limit \(reported by its CLI\), resets at /);
+  assert.equal(lines[3], "Cobble pauses an agent only when it says its limit is reached, or its CLI reports it.");
+  assert.equal(lines.length, 4, "unused agents without usage are left out");
 });
 
 test("priority: sets the session priority from the chat, no confirmation", async () => {
@@ -1136,4 +1141,37 @@ test("review policy and the local helper can be set from the chat", async () => 
   } finally {
     f.store.close();
   }
+});
+
+test("roles can be changed from the chat, with a confirmation", async () => {
+  for (const [text, agent, roles] of [
+    ["make claude the coder as well as the planner", "claude", ["coder", "planner"]],
+    ["hey cobble, make Claude the coder and planner", "claude", ["coder", "planner"]],
+    ["use gemini as reviewer", "gemini", ["reviewer"]],
+    ["set the planner to codex", "codex", ["planner"]],
+    ["switch coders to ollama", "free", ["coder"]],
+    ["make claude api the generator", "claude-api", ["generator"]],
+  ] as const)
+    assert.deepEqual(parse(text), { kind: "roles", agent, roles: [...roles] }, text);
+  assert.equal(parse("make claude write the footer"), null, "work requests still reach Cobble");
+  assert.equal(parse("use codex to fix the login bug"), null);
+  const f = controlFixture();
+  const set: string[] = [];
+  f.deps.setRole = (_, role, agent) => void set.push(`${role}=${agent}`);
+  f.deps.agentInstalled = () => true;
+  try {
+    const outcome = await f.center.handle(f.team.id, "make claude the coder and the planner");
+    assert.equal(outcome.type, "confirm");
+    assert.match(outcome.message.text, /Use Claude as coder and planner\?/);
+    assert.deepEqual(set, [], "nothing changes before confirmation");
+    const done = await f.center.confirm(f.team.id, outcome.message.id, true);
+    assert.deepEqual(set, ["coder=claude", "planner=claude"]);
+    assert.match(done.control!.result!, /Done: Claude as coder and planner/);
+  } finally {
+    f.store.close();
+  }
+});
+
+test("what's next? gets the build plan", () => {
+  assert.deepEqual(parse("what's next"), { kind: "facts", fact: { topic: "plan" } });
 });

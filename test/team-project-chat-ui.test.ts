@@ -125,7 +125,7 @@ test("proposal edit mode offers Start run and Cancel", () => {
   assert.doesNotMatch(html, />Edit<|Done editing/);
 });
 
-test("blocked chat omits an empty hint paragraph", () => {
+test("the chat box stays open with no planner or workspace", () => {
   const render = (chatHint: string) =>
     renderToStaticMarkup(
       React.createElement(TeamChat, {
@@ -146,8 +146,7 @@ test("blocked chat omits an empty hint paragraph", () => {
       }),
     );
   assert.doesNotMatch(render(""), /<p class="small">/);
-  assert.match(
-    render("Choose a workspace folder first."),
-    /<p class="small">Choose a workspace folder first\.<\/p>/,
-  );
+  const open = render("Choose a workspace folder first.");
+  assert.doesNotMatch(open, /<textarea[^>]*disabled/);
+  assert.doesNotMatch(open, /Choose a workspace folder first/);
 });

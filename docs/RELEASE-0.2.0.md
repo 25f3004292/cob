@@ -43,11 +43,11 @@ The smoke profile is isolated under ignored `.cobble/`; it does not populate the
 
 ## Remaining work and boundaries
 
-- Teammate-owned native window adapter: only the assignment in `docs/GEMINI-HANDOFF.md`. ChatGPT has not implemented its reserved files. Logical IDE pairing works independently; native editor-window attachment is still pending that adapter.
+- Teammate-owned native window adapter: only the assignment in `docs/internal/GEMINI-HANDOFF.md`. ChatGPT has not implemented its reserved files. Logical IDE pairing works independently; native editor-window attachment is still pending that adapter.
 - Artist-owned normal, idle and dragging images. Current placeholder exposes controls and the three lifecycle states; final character presentation remains pending.
 - Real editor/agent compatibility, microphone hardware, separate-device LAN/firewall behavior and a clean Windows install still need manual validation.
 - Release signing, owner credential-management UI, richer semantic plan analysis and host failover remain further work. Current semantic detection deliberately favors quiet uncertainty over speculative accusations.
 - Main voting currently requires all Yes; the user has not chosen unanimity versus majority after all members vote. This build does not enforce server branch protection against Git clients outside Cobble.
 - Public-shape analysis is limited to implemented JS/TS declarations, simple routes and table forms. It cannot prove every architectural effect or infer every dependency.
 
-See `README.md` for setup and current behavior, `docs/architecture.md` for implemented boundaries, and the full build specification for the target product.
+See `README.md` for setup and current behavior, `docs/internal/architecture.md` for implemented boundaries, and the full build specification for the target product.

@@ -145,20 +145,17 @@ test("busy lock rejects before storing and releases after failures", async () =>
     assert.equal(f.chat.messages(f.team.id).length, 1);
     release();
     await pending;
+    // A model that needs sign-in or fails never leaves you without a reply:
+    // Cobble answers itself and says why.
     f.response({ authRequired: { service: "codex", hint: "Sign in" } });
-    await assert.rejects(
-      f.chat.ask(f.team.id, "status"),
-      /Planner authentication required: Sign in/,
-    );
+    const signIn = await f.chat.ask(f.team.id, "status");
+    assert.equal(signIn.reply.author, "cobble");
+    assert.match(signIn.reply.text, /codex needs sign-in \(Sign in\)/);
     assert.equal(f.chat.busy(f.team.id), false);
-    assert.match(
-      f.chat.messages(f.team.id).at(-1)!.text,
-      /Planner sign-in needed/,
-    );
     f.response({ authRequired: undefined, exitCode: 1, finalText: "failure" });
-    await assert.rejects(
-      f.chat.ask(f.team.id, "status"),
-      /could not answer: failure/,
+    assert.match(
+      (await f.chat.ask(f.team.id, "status")).reply.text,
+      /No AI model can answer right now \(codex failed\)/,
     );
     f.response({ exitCode: 0, finalText: "" });
     assert.equal(
@@ -242,17 +239,18 @@ test("validation and prompt limits", async () => {
       plannerAdapter: () => undefined,
       backlog: async () => "",
     });
-    await assert.rejects(
-      absent.ask(f.team.id, "hello"),
-      /Choose a workspace folder first/,
-    );
+    await assert.rejects(absent.ask(f.team.id, "hello"), /Choose a project first/);
     const noPlanner = new ProjectChat({
       teamStore: f.teamStore,
       team: () => f.team,
       plannerAdapter: () => undefined,
       backlog: async () => "",
     });
-    await assert.rejects(noPlanner.ask(f.team.id, "hello"), /Assign an agent/);
+    // No planner and no other model: Cobble still replies.
+    assert.match(
+      (await noPlanner.ask(f.team.id, "hello")).reply.text,
+      /No AI model can answer right now \(no planner is set\)/,
+    );
     f.response({ finalText: '```cobble-proposal\n{"goal":"Fix chat"}\n```' });
     const answer = await f.chat.ask(f.team.id, "fix it");
     assert.equal(answer.reply.text, "Here is a proposed run:");

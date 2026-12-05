@@ -1962,6 +1962,32 @@ footer span:last-child {
   overflow: hidden !important;
 }
 
+.companion-hide {
+  position: absolute;
+  right: 6px;
+  bottom: 78px;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 20px;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.companion-hide:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
 .companion-placeholder,
 .companion-placeholder:focus,
 .companion-placeholder:focus-visible,
@@ -3145,6 +3171,45 @@ body:has(.mini-chat-host) {
   margin-left: 4px;
   display: flex;
   align-items: center;
+}
+
+.message-screenshot-button {
+  display: block;
+  max-width: 240px;
+  margin-top: 12px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: zoom-in;
+}
+.message-screenshot-button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+.message-screenshot-thumbnail {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+  object-fit: contain;
+}
+.message-screenshot-modal {
+  width: min(1100px, calc(100vw - 40px));
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+.message-screenshot-full {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
 .workspace-connection-modal {

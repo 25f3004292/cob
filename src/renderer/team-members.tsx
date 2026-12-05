@@ -60,6 +60,7 @@ export const names: Record<TeamAgentId, string> = {
   "claude-api": "Claude API",
   free: "Free / local model",
   teammate: "Teammate",
+  custom: "Custom agent (agents.json)",
 };
 
 const agents: TeamAgentId[] = [
