@@ -672,6 +672,19 @@ export interface DesktopApi {
   deploys?(): Promise<import("../core/run-ship").DeployRecord[]>;
   deploy?(target: import("../core/run-ship").DeployTarget, mode: import("../core/run-ship").DeployMode): Promise<import("../core/run-ship").DeployRecord>;
   rollback?(target: import("../core/run-ship").DeployTarget): Promise<import("../core/run-ship").DeployRecord>;
+  /** Local models (Ollama, LM Studio) and the user's own LLM servers. */
+  localModels?(): Promise<import("../core/service-models").LocalModelsView>;
+  startLocalModels?(): Promise<{ running: boolean; detail?: string }>;
+  installOllama?(): Promise<{ started: boolean; url: string }>;
+  downloadLocalModel?(model: string): Promise<import("../core/local-llm").PullProgress>;
+  cancelLocalDownload?(model: string): Promise<void>;
+  deleteLocalModel?(model: string): Promise<import("../core/service-models").LocalModelsView>;
+  useLocalModel?(provider: "ollama" | "lmstudio", model: string, addMemberAs?: string): Promise<import("../core/service-models").ModelChoice>;
+  llmServers?(): Promise<import("../core/service-models").LlmServersView>;
+  checkLlmServer?(address: string): Promise<import("../core/llm-servers").ServerCheck>;
+  saveLlmServer?(input: { kind: import("../core/llm-servers").ServerKind; name?: string; address: string; model: string; addMemberAs?: string }): Promise<import("../core/service-models").LlmServersView>;
+  useLlmServer?(id: string): Promise<import("../core/service-models").LlmServersView>;
+  removeLlmServer?(id: string): Promise<import("../core/service-models").LlmServersView>;
   /** Live preview of the project. */
   startPreview?(): Promise<import("../core/preview").PreviewStatus>;
   previewStatus?(): Promise<import("../core/preview").PreviewStatus>;

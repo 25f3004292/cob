@@ -3342,3 +3342,23 @@ body:has(.mini-chat-host) {
 .projects-sidebar .status-needs_you {
   background: #f5a524;
 }
+
+/* Settings: local models and LLM servers */
+.models-settings .models-current { margin: 4px 0 10px; }
+.models-settings .models-engine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.models-settings .models-table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.models-settings .models-table th,
+.models-settings .models-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25)); vertical-align: top; }
+.models-settings .models-table td button { margin-right: 6px; }
+.models-settings .models-progress progress { width: 110px; vertical-align: middle; }
+.models-settings .models-custom,
+.models-settings .models-server-form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.models-settings .models-custom input,
+.models-settings .models-server-form input { width: 100%; }
+.models-settings .models-steps { margin: 0; padding-left: 20px; }
+.models-settings .models-steps code { white-space: pre-wrap; word-break: break-word; font-size: 0.85em; }
+.models-settings .models-saved { list-style: none; padding: 0; margin: 0 0 8px; }
+.models-settings .models-saved li { padding: 4px 0; }
+.models-settings .models-saved button { margin-left: 6px; }
+.models-settings .models-note,
+.models-settings .models-check { margin-top: 8px; }

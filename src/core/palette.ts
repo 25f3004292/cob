@@ -86,6 +86,7 @@ export const PALETTE_SCREENS: readonly { label: string; value: string; hint?: st
   { label: "Changes", value: "panel:changes", hint: "review work before it merges" },
   { label: "Preview", value: "panel:preview", hint: "see the project running" },
   { label: "Run and ship", value: "panel:run", hint: "run settings and deploys" },
+  { label: "Local models and LLM servers", value: "tab:Profile", hint: "Ollama, Hugging Face, Kaggle, vLLM" },
 ];
 
 export interface PaletteSource {

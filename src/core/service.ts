@@ -1097,6 +1097,8 @@ Answer: ${clip(x.answer, 400)}`,
   /** Agents whose CLI says it is not signed in (checked every 10 minutes). */
   /** The fetch used for web answers (tests swap it). */
   webFetch: typeof fetch = (...args) => (process.env.NODE_TEST_CONTEXT ? Promise.reject(new Error("No network in tests")) : fetch(...args));
+  /** Talks to local and remote model servers (tests swap it). */
+  llmFetch?: typeof fetch;
   /** Runs deploy commands (tests swap it). */
   shipRunner?: import("./service-ship").ShipRunner;
   /** The desktop app saves a picture of the live preview here. */
@@ -1294,7 +1296,8 @@ import { workspaceMethods, type WorkspaceMethods } from "./service-workspace";
 import { reviewMethods, type ReviewMethods } from "./service-review";
 import { previewMethods, type PreviewMethods } from "./service-preview";
 import { shipMethods, type ShipMethods } from "./service-ship";
-export interface CobbleService extends AgentsMethods, AnalysisMethods, AppMethods, AutopilotMethods, PreviewMethods, ResearchMethods, ReviewMethods, ShipMethods, TeamMethods, WorkMethods, WorkspaceMethods {}
+import { modelsMethods, type ModelsMethods } from "./service-models";
+export interface CobbleService extends AgentsMethods, AnalysisMethods, AppMethods, AutopilotMethods, ModelsMethods, PreviewMethods, ResearchMethods, ReviewMethods, ShipMethods, TeamMethods, WorkMethods, WorkspaceMethods {}
 Object.assign(CobbleService.prototype, agentsMethods);
 Object.assign(CobbleService.prototype, analysisMethods);
 Object.assign(CobbleService.prototype, appMethods);
@@ -1303,6 +1306,7 @@ Object.assign(CobbleService.prototype, researchMethods);
 Object.assign(CobbleService.prototype, reviewMethods);
 Object.assign(CobbleService.prototype, previewMethods);
 Object.assign(CobbleService.prototype, shipMethods);
+Object.assign(CobbleService.prototype, modelsMethods);
 Object.assign(CobbleService.prototype, teamMethods);
 Object.assign(CobbleService.prototype, workMethods);
 Object.assign(CobbleService.prototype, workspaceMethods);

@@ -423,6 +423,35 @@ else {
       // Production deploys and roll backs come only from the user's own button press here.
       handle("deploy", (_, t: unknown, mode: unknown) => service.deploy(target(t), mode === "production" ? "production" : "preview", { approved: mode === "production" }));
       handle("rollback", (_, t: unknown) => service.rollback(target(t), { approved: true }));
+      const llmText = (v: unknown, what: string) => {
+        if (typeof v !== "string" || !v.trim() || v.length > 500) throw new Error(`${what} is required`);
+        return v;
+      };
+      const llmRole = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+      handle("local-models", () => service.localModels());
+      handle("start-local-models", () => service.startLocalModels());
+      handle("install-ollama", () => service.installOllama());
+      handle("download-local-model", (_, m: unknown) => service.downloadLocalModel(llmText(m, "A model name")));
+      handle("cancel-local-download", (_, m: unknown) => service.cancelLocalDownload(llmText(m, "A model name")));
+      handle("delete-local-model", (_, m: unknown) => service.deleteLocalModel(llmText(m, "A model name")));
+      handle("use-local-model", (_, provider: unknown, m: unknown, addAs: unknown) =>
+        service.useLocalModel(provider === "lmstudio" ? "lmstudio" : "ollama", llmText(m, "A model name"), { ...(llmRole(addAs) ? { addMemberAs: llmRole(addAs) } : {}) }),
+      );
+      handle("llm-servers", () => service.llmServers());
+      handle("check-llm-server", (_, address: unknown) => service.checkLlmServer(llmText(address, "The server address")));
+      handle("save-llm-server", (_, input: unknown) => {
+        const i = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+        const kind = ["kaggle", "colab", "runpod", "vllm"].includes(String(i.kind)) ? (String(i.kind) as "kaggle") : "vllm";
+        return service.saveLlmServer({
+          kind,
+          ...(typeof i.name === "string" ? { name: i.name } : {}),
+          address: llmText(i.address, "The server address"),
+          model: llmText(i.model, "A model"),
+          ...(llmRole(i.addMemberAs) ? { addMemberAs: llmRole(i.addMemberAs) } : {}),
+        });
+      });
+      handle("use-llm-server", (_, id: unknown) => service.useLlmServer(llmText(id, "A server")));
+      handle("remove-llm-server", (_, id: unknown) => service.removeLlmServer(llmText(id, "A server")));
       handle("save-preview-command", (_, command: unknown) => {
         if (typeof command !== "string") throw new Error("A command is text");
         return service.savePreviewCommand(command);

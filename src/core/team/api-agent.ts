@@ -41,6 +41,8 @@ export interface FreeProviderPreset {
   baseUrl: string;
   /** Environment variable that holds the user's key; null = no key needed. */
   keyEnv: string | null;
+  /** The key is sent when set, and the server may also run without one. */
+  keyOptional?: boolean;
   local: boolean;
 }
 export const FREE_PROVIDERS: Readonly<
@@ -77,9 +79,10 @@ export const FREE_PROVIDERS: Readonly<
     local: false,
   },
   custom: {
-    label: "Other OpenAI-compatible server (key in COBBLE_MODEL_API_KEY)",
+    label: "Your own LLM server: Kaggle, Colab, vLLM (optional key in COBBLE_MODEL_API_KEY)",
     baseUrl: "",
     keyEnv: "COBBLE_MODEL_API_KEY",
+    keyOptional: true,
     local: false,
   },
 });
@@ -653,7 +656,7 @@ export class FreeModelAdapter implements AgentAdapter {
         installed: false,
         error: "Set the server address (cobble team model free --url ...)",
       };
-    if (preset.keyEnv && !key)
+    if (preset.keyEnv && !key && !preset.keyOptional)
       return {
         ...base,
         installed: false,
@@ -727,7 +730,7 @@ export class FreeModelAdapter implements AgentAdapter {
       throw new Error(
         "The free model is not set up: run cobble team model free",
       );
-    if (preset.keyEnv && !key)
+    if (preset.keyEnv && !key && !preset.keyOptional)
       return {
         exitCode: 1,
         finalText: `${preset.keyEnv} is not set`,

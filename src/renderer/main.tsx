@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { version as appVersion } from "../../package.json";
 import type { ExtendedAction as Action, AppState, DesktopApi, Tab, RevertPreview } from "../shared/types";
 import { AgentsPage } from "./agents-page";
+import { ModelsSettings } from "./models-settings";
 import { TeamPanel } from "./team-panel";
 import { TeamGuardActivity } from "./plan-guard-activity";
 import { RevertDialog } from "./revert-dialog";
@@ -661,6 +662,7 @@ function App() {
             {tab === "Profile" && (
               <div className="bottom-grid">
                 <AgentsPage api={window.cobble} />
+                <ModelsSettings />
                 <section className="panel">
                   <h2>Your profile</h2>
                   <ProfileForm state={state} act={act} busy={busy} />
