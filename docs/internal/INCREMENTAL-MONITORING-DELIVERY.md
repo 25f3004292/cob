@@ -45,7 +45,7 @@ The existing app state includes optional `monitoring`:
 }
 ```
 
-No UI work is required to enable the backend. Vyom may use these fields for a small optional monitoring status. Show existing `coverage` limitations; an incremental scan is not a claim that every project file was just checked. `trackingEvents: false` means full checks are being used while event tracking is unavailable or initializing. No new mascot state or alert is needed.
+No UI work is required to enable the backend. The UI teammate may use these fields for a small optional monitoring status. Show existing `coverage` limitations; an incremental scan is not a claim that every project file was just checked. `trackingEvents: false` means full checks are being used while event tracking is unavailable or initializing. No new mascot state or alert is needed.
 
 ## Validation and timings
 

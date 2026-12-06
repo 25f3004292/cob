@@ -1,6 +1,6 @@
 # Pebble reference media integration
 
-Source update after 0.4.2, 28 October 2026. Merges Vyom's six commits through `9066470`, keeping native discussions, menu controls, screen bounds and the provided celestial design. Adds the user's `pebble-reference-v3.1.zip` motion assets.
+Source update after 0.4.2, 28 October 2026. Merges the UI teammate's six commits through `9066470`, keeping native discussions, menu controls, screen bounds and the provided celestial design. Adds the user's `pebble-reference-v3.1.zip` motion assets.
 
 Only runtime WebM clips, PNG fallbacks/end posters, manifest and provenance README were extracted into `assets/pebble/reference-v3.1`. Archive scripts were read as supporting material, not executed. Vite imports media into its production output, so the existing installer packaging includes them on a future rebuild without any user downloads.
 

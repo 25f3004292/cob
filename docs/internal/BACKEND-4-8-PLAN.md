@@ -1,7 +1,7 @@
 # Backend work plan: points 4–8
 
 26 October 2026. ChatGPT owns backend, contracts, tests and documentation.
-Vyom's existing renderer assignment remains separate. Preserve local edits.
+The UI teammate's existing renderer assignment remains separate. Preserve local edits.
 
 1. **Old connection recovery.** Add an explicit refreshed-invitation action for
    an approved member. Validate the new pinned endpoint, team identity, membership

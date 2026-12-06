@@ -38,7 +38,7 @@ SQLite has bounds of 20,000 receipts, 4,000 retained turns, 128 pending checkpoi
 
 Encrypted backup includes these device-local tables. Offline recovery cancels pending hook replay and interrupts open turns. Deleting a team cascades its SQLite receipts/turns; project hook settings and their workspace-local relay state have their own remove/expiry lifecycle. The new `.gemini` configuration directory is excluded from code observation.
 
-## Existing UI and handoff for Vyom
+## Existing UI and handoff for the UI teammate
 
 The existing coding-agent panel now includes **Enable Gemini CLI**, using `window.cobble.installAgent("gemini", remove?)`. Installation preserves unrelated settings and registered hooks; repeated installation is idempotent, and removal targets Cobble-owned commands. Gemini hooks disabled in existing settings stay disabled and diagnostics report that fact.
 

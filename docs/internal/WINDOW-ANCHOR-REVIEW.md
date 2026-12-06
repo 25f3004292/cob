@@ -97,7 +97,7 @@ Location: `docs/window-anchor-delivery.md:12`, `:164` onward and `:349`.
 
 The report lists seven source/report/test files and says no character art was generated or altered. The merge includes ten files, including `cobble_normal.svg`, `cobble_hover.svg` and `cobble_peep.svg`. Their addition is verifiable; their authorship/provenance cannot be inferred from the SVGs. They are within the allowed directory tree but outside the assigned no-art task. This needs an accurate report and user/artist decision, rather than silently treating the images as approved final assets.
 
-The recorded baseline also includes commands run from `C:\Users\Vyom\vibed` with missing package/lock files, while Cobble's original uploaded commit includes both. These may be notes from the wrong directory or an incomplete copy, and should not be presented as verified failures of the shared repository.
+The recorded baseline also includes commands run from `C:\Users\<user>\vibed` with missing package/lock files, while Cobble's original uploaded commit includes both. These may be notes from the wrong directory or an incomplete copy, and should not be presented as verified failures of the shared repository.
 
 Required fix (Vio): list all delivered assets and their source/approval status, correct baseline context, separate simulated tests from native evidence, and remove guarantees not supported by a checked return value or real test.
 

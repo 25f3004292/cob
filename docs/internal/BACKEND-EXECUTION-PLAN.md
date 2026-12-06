@@ -44,7 +44,7 @@ Second delivery: [changed-function evidence, checkpoint context, limits and timi
 
 Third delivery: [incremental monitoring, recovery rules, UI status and timings](INCREMENTAL-MONITORING-DELIVERY.md). A semantic reviewer and a new installer are not yet delivered.
 
-Fourth delivery: [durable hook receipts, Gemini CLI integration, coverage limits and Vyom's live verification checklist](AGENT-TURN-DELIVERY.md). The backend and Windows relay are implemented; this machine has no provider CLIs available for a real model turn. The live verification gate remains open. The labeled evaluation corpus in row 5 can proceed independently; model review and broader notification rollout stay gated by their own evaluations.
+Fourth delivery: [durable hook receipts, Gemini CLI integration, coverage limits and the UI teammate's live verification checklist](AGENT-TURN-DELIVERY.md). The backend and Windows relay are implemented; this machine has no provider CLIs available for a real model turn. The live verification gate remains open. The labeled evaluation corpus in row 5 can proceed independently; model review and broader notification rollout stay gated by their own evaluations.
 
 Fifth delivery: [evaluation harness, baseline findings and human review handoff](PLAN-EVALUATION-DELIVERY.md). Development and calibration were characterized without changing production rules; reserved test cases remain unscored. The 300 reviewed-case gate is not met. Candidate model selection and semantic alert rollout remain disabled; source-level reviewer isolation can be designed independently without claiming measured semantic accuracy.
 

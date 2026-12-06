@@ -155,7 +155,7 @@ service, real eight-device operation or cross-city network compatibility.
 
 ## Ownership and remaining scope
 
-No renderer/mascot design files changed. Vyom's hosting panel assignment remains
+No renderer/mascot design files changed. The UI teammate's hosting panel assignment remains
 unchanged; these APIs are available for later settings/recovery presentation.
 ChatGPT owns this backend, shared contracts, preload/native-dialog integration,
 tests and release packaging. No new paid service or package dependency was added.

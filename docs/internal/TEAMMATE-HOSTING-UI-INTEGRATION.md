@@ -1,4 +1,4 @@
-# Vyom: live team-hosting UI integration
+# The UI teammate: live team-hosting UI integration
 
 Prepared by ChatGPT/Codex, 26 October 2026. Assignment **COBBLE-HOST-UI-01**,
 revision 3. Supersedes the earlier hosting UI handoff. Use source 0.4.0 or later
@@ -6,7 +6,7 @@ on `codex/window-anchor`. Read this document before changing files.
 
 ## Work split
 
-**Vyom owns presentation only**, in these three new files:
+**the UI teammate owns presentation only**, in these three new files:
 
 - `src/renderer/hosting-panel.tsx`
 - `src/renderer/hosting-panel.css`

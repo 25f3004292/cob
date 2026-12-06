@@ -1,8 +1,8 @@
 # Hosting UI Delivery Report: Live Team-Hosting Coordination Panel
 
 **Assignment**: COBBLE-HOST-UI-01 (Revision 3)  
-**Contract Reference**: `docs/VYOM-HOSTING-UI-INTEGRATION.md`  
-**Engineer / Subcontractor**: Vyom (Frontend UI Subcontractor)  
+**Contract Reference**: `docs/TEAMMATE-HOSTING-UI-INTEGRATION.md`  
+**Engineer / Subcontractor**: the UI teammate (Frontend UI Subcontractor)  
 **Date**: 26 October 2026  
 **Status**: Ready for Integration by ChatGPT / Core Engineering  
 
@@ -10,7 +10,7 @@
 
 ## 1. Summary of Delivered Files
 
-In strict compliance with the work split established in `docs/VYOM-HOSTING-UI-INTEGRATION.md`, all presentation work is encapsulated exclusively within these three files:
+In strict compliance with the work split established in `docs/TEAMMATE-HOSTING-UI-INTEGRATION.md`, all presentation work is encapsulated exclusively within these three files:
 
 1. **`src/renderer/hosting-panel.tsx`**  
    Exports the React component:

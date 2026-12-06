@@ -57,9 +57,9 @@ messages; the three shutdown assertions passed.
 
 Includes the current IDE discovery, companion movement/shutdown fixes,
 teammate-hosted internet transport and approved safe-handover backend. The new
-hosting panel remains assigned to Vyom and is not mounted in this build. A built
+hosting panel remains assigned to the UI teammate and is not mounted in this build. A built
 installer does not make the unfinished UI accessible or complete the product.
-See `internal/VYOM-HOSTING-UI-INTEGRATION.md` for his exact assignment.
+See `internal/TEAMMATE-HOSTING-UI-INTEGRATION.md` for his exact assignment.
 
 Still required before a public release: clean-Windows install/upgrade/uninstall,
 physical mouse and microphone testing, real editor compatibility, Windows display

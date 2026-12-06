@@ -22,7 +22,7 @@ Encrypted backup recovery preserves records for inspection but marks recovered p
 
 All participating peers must update before using this feature. Older binaries do not implement exception checks. Updated hosts reject exception-unaware main proposals/votes once exception records exist, but this is not a remote upgrade or a replacement for Git branch protection. Machines should have correct system clocks; offline observation times do not provide cryptographic proof of when an edit occurred.
 
-## UI contract for Vyom
+## UI contract for the UI teammate
 
 Use the existing `window.cobble.action(...)` action route. Do not edit the plan text or submit an `owner-team` snapshot to add exceptions; the host rejects that bypass.
 

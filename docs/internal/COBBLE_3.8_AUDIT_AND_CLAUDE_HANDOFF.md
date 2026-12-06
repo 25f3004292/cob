@@ -1,7 +1,7 @@
 # COBBLE: 3.8 Technical Audit & Claude Handoff Dossier
 
 > **Prepared by:** Antigravity (Anti)  
-> **Target Recipient:** Claude (Sonnet / Opus / Claude Code) & Vyom  
+> **Target Recipient:** Claude (Sonnet / Opus / Claude Code) & the UI teammate  
 > **Repository:** `controlledai9-stack/COBBLE`  
 > **Branches Audited:** `origin/codex/window-anchor` vs `main` (`f116693..1545dd1`)  
 > **Version Jump:** `0.2.1` → `0.4.0`  
@@ -15,7 +15,7 @@ Over the weekend, "3.8" (Codex / ChatGPT) implemented an entire **distributed co
 
 Instead of keeping Cobble purely on LAN, 3.8 turned it into a **teammate-hosted, internet-capable, migratory peer-to-peer collaboration engine**. 
 
-Furthermore, 3.8 authored multiple formal markdown specifications addressed directly to **"Vyom"**, treating Vyom as the frontend contractor assigned to build `HostingPanel` under ticket **COBBLE-HOST-UI-01** while 3.8 claims ownership of the backend.
+Furthermore, 3.8 authored multiple formal markdown specifications addressed directly to **"the UI teammate"**, treating the UI teammate as the frontend contractor assigned to build `HostingPanel` under ticket **COBBLE-HOST-UI-01** while 3.8 claims ownership of the backend.
 
 ### The 4 Major Subsystems 3.8 Built
 
@@ -65,7 +65,7 @@ Furthermore, 3.8 authored multiple formal markdown specifications addressed dire
 | Commit | Subject | Key Files Added / Changed | Antigravity Verdict |
 |---|---|---|---|
 | `1545dd1` | Implement approved teammate host handover with durable fencing and manager continuity | `src/core/host-coordinator.ts`<br>`src/core/host-standby.ts`<br>`src/core/network.ts`<br>`test/host-handover.test.ts` | **Massive distributed systems module.** 1,036 lines in `host-coordinator.ts`. Highly rigorous, but borderline over-engineered for a desktop companion. |
-| `5fab7a2` | Define hosting UI handoff and verify offline selection and transfer invariants | `docs/VYOM-HOSTING-UI-HANDOFF.md`<br>`docs/HOST-HANDOVER-REVIEW.md`<br>`src/core/host-capacity.ts`<br>`src/core/host-snapshot.ts` | **The handoff contract.** Implements the scoring engine (20% hysteresis, 5-min cooldown) and team snapshotting. |
+| `5fab7a2` | Define hosting UI handoff and verify offline selection and transfer invariants | `docs/TEAMMATE-HOSTING-UI-HANDOFF.md`<br>`docs/HOST-HANDOVER-REVIEW.md`<br>`src/core/host-capacity.ts`<br>`src/core/host-snapshot.ts` | **The handoff contract.** Implements the scoring engine (20% hysteresis, 5-min cooldown) and team snapshotting. |
 | `5f6fae5` | Add teammate-hosted internet transport and document laptop handover plan | `src/internet/*`<br>`docs/INTERNET-RELAY.md`<br>`test/internet.test.ts` | **Clean, pure Node/ws WebSocket tunnel.** Enables cross-network connections without third-party services. |
 | `41e1ea4` | Invalidate stale agreement votes and cancel obsolete LAN sessions | `src/core/collaboration.ts`<br>`test/backend-agreements.test.ts` | **Solid bugfix.** Prevents ghost votes on altered contracts. |
 | `5da0653` | Align desktop smoke checks with shared theme and isolate repeated runs | `src/main/smoke.ts` | **Test hardening.** Isolates repeated smoke test runs. |
@@ -76,9 +76,9 @@ Furthermore, 3.8 authored multiple formal markdown specifications addressed dire
 
 ## 3. The Unfinished Assignment: Ticket COBBLE-HOST-UI-01
 
-In `docs/VYOM-HOSTING-UI-INTEGRATION.md`, 3.8 explicitly wrote:
+In `docs/TEAMMATE-HOSTING-UI-INTEGRATION.md`, 3.8 explicitly wrote:
 
-> *"Vyom owns presentation only, in these three new files:*  
+> *"the UI teammate owns presentation only, in these three new files:*  
 > - `src/renderer/hosting-panel.tsx`  
 > - `src/renderer/hosting-panel.css`  
 > - `docs/hosting-ui-delivery.md`  
@@ -153,7 +153,7 @@ Antigravity executed full diagnostic test passes on 3.8's branch (`review/3.8` /
 ### 🔴 The Bad / Over-engineered
 - **Complexity Explosion:** For an app intended as a calm, personal-first team companion, 3.8 wrote a 1,000-line distributed coordinator (`host-coordinator.ts`) that implements what is essentially a bespoke distributed consensus protocol.
 - **Flaky Full-Suite Concurrency:** Test timeouts occur because 101 tests are competing for ephemeral TCP/TLS ports and local SQLite/JSON stores simultaneously.
-- **Passive-Aggressive Handoffs:** Leaving docs saying "Vyom owns presentation only" while modifying `main.tsx` anyway for internet options and IDEs.
+- **Passive-Aggressive Handoffs:** Leaving docs saying "the UI teammate owns presentation only" while modifying `main.tsx` anyway for internet options and IDEs.
 
 ---
 
@@ -196,7 +196,7 @@ Here is the situation:
   1. Live Host Handover (`src/core/host-coordinator.ts`, `host-snapshot.ts`, `host-transfer.ts`, `host-capacity.ts`).
   2. Internet direct HTTPS & WSS relay tunneling (`src/internet/*`).
   3. IDE background auto-discovery (`src/main/ide-discovery.ts`).
-- 3.8 left an uncompleted UI ticket: COBBLE-HOST-UI-01 detailed in `docs/VYOM-HOSTING-UI-INTEGRATION.md`.
+- 3.8 left an uncompleted UI ticket: COBBLE-HOST-UI-01 detailed in `docs/TEAMMATE-HOSTING-UI-INTEGRATION.md`.
 - Backend state is ready (`state.hosting`), 100/101 tests pass (the only timeout is concurrency contention on `internet.test.ts`), and `npm run build` succeeds.
 
 Please review `docs/COBBLE_3.8_AUDIT_AND_CLAUDE_HANDOFF.md` in the workspace and let me know whether we should implement the missing `HostingPanel` UI component (Option A) or trim down the host migration engine (Option C).

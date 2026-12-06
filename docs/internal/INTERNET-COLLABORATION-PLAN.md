@@ -13,8 +13,8 @@
   external relay provider or enable paid fallback.
 - The relay implementation below runs on a reachable teammate laptop. Source
   0.4.0 also implements automatic selection and safe authoritative-state transfer
-  in the backend. The hosting panel remains Vyom's separate assignment in
-  `VYOM-HOSTING-UI-INTEGRATION.md`; physical cross-city testing remains pending.
+  in the backend. The hosting panel remains the UI teammate's separate assignment in
+  `TEAMMATE-HOSTING-UI-INTEGRATION.md`; physical cross-city testing remains pending.
 
 ## Goal and cost constraint
 

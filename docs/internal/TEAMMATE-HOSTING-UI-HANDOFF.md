@@ -1,4 +1,4 @@
-# Vyom — automatic team hosting UI assignment
+# The UI teammate — automatic team hosting UI assignment
 
 Prepared by ChatGPT/Codex, 26 October 2026. Assignment **COBBLE-HOST-UI-01**.
 Base: `codex/window-anchor`, source 0.3.0 or later. Read this whole document.

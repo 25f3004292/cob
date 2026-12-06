@@ -1,7 +1,7 @@
 # Backend checkpoint — 26 October 2026
 
 This checkpoint continues ChatGPT/Codex's backend work. It does not alter
-Vyom's native-window adapter, artwork, animations or theme.
+The UI teammate's native-window adapter, artwork, animations or theme.
 
 ## Completed in this pass
 

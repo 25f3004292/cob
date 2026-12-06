@@ -68,7 +68,7 @@ It records completed answers, agreements, disagreements, explicit resolutions, s
 
 This delivery does not adopt labels into the original corpus or run benchmark predictions against them. A future reviewed corpus edition requires explicit provenance, label adoption, a new seal and separate evaluation. `modelSelectionReady` and `semanticRollout` remain false regardless of the declarations in imported files. The current corpus still has 63 unreviewed synthetic cases; **zero genuine human reviews were produced by this implementation or its mock tests**.
 
-Remaining: expand representative source cases, obtain independent human judgments, adjudicate real disagreements, publish a reviewed edition and evaluate candidate models/resources without tuning on reserved cases. The 300 reviewed-case / 10 representative-repository gate remains unmet. No new UI is needed for this developer workflow; Vyom should not enable AI alerts from these reports.
+Remaining: expand representative source cases, obtain independent human judgments, adjudicate real disagreements, publish a reviewed edition and evaluate candidate models/resources without tuning on reserved cases. The 300 reviewed-case / 10 representative-repository gate remains unmet. No new UI is needed for this developer workflow; the UI teammate should not enable AI alerts from these reports.
 
 ## Delivery validation
 

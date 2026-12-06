@@ -162,7 +162,7 @@ extraResources:
 2. `npx tsx --test test/window-anchor.test.ts`:
    - **Result**: Failed initially (`Could not find 'test/window-anchor.test.ts'` before file creation).
 3. `npm run typecheck`:
-   - **Result**: Failed (`ENOENT: no such file or directory, open 'C:\Users\Vyom\vibed\package.json'`).
+   - **Result**: Failed (`ENOENT: no such file or directory, open 'C:\Users\<user>\vibed\package.json'`).
 
 ### 4.2 Automated Unit Test Verification (All 10 Groups Passing)
 Run command:
@@ -246,7 +246,7 @@ Output:
   - Logical desktop: 1536 × 864.
   - Scale factor: 1.25 (**125% DPI scaling** / 120 DPI).
 - **Antigravity IDE**:
-  - Executable path: `C:\Users\Vyom\AppData\Local\Programs\antigravity\Antigravity.exe`
+  - Executable path: `C:\Users\<user>\AppData\Local\Programs\antigravity\Antigravity.exe`
   - Version: `2.19.1.0` (Google).
   - Top-level process name: `Antigravity` (multi-process Chromium/Electron model).
   - Top-level window class: `Chrome_WidgetWin_1`.
@@ -272,7 +272,7 @@ Output:
     ```
     *(Note: On 125% DPI scaling, Windows maximized window borders extend by -9px offset: -9 to 1929 = 1938 width, matching true physical coordinates).*
 - **Microsoft VS Code**:
-  - Installed at `C:\Users\Vyom\AppData\Local\Programs\Microsoft VS Code\Code.exe` (`Code.exe`).
+  - Installed at `C:\Users\<user>\AppData\Local\Programs\Microsoft VS Code\Code.exe` (`Code.exe`).
 - **Desktop Station Isolation Discovery**:
   - Discovered that processes executed in automated/background contexts may run on an isolated desktop station (`exebox-...`) rather than `WinSta0\Default`.
   - Implemented `AttachToDefaultDesktop()` using `OpenDesktop("Default", ...)` and `SetThreadDesktop(...)` in `windows-helper.ps1` so that windows on the interactive desktop are reliably enumerated regardless of runner isolation.

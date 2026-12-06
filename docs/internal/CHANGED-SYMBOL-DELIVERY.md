@@ -43,7 +43,7 @@ Analyzer version is `rules-evidence-v4-symbols`. Existing pending jobs refresh u
 
 Changed declaration names supplement the bounded local plan-retrieval query. They are context candidates and do not establish authorization. Source bodies, symbol records and dependency packets are not added to shared activities, teammate handover snapshots or notifications. Existing explicit path-policy checks, scoped exceptions, targeted notifications and exact unanimous main voting keep their authority.
 
-No renderer changes are required for this milestone. Vyom should not show these records as a new verdict or infer that an `unknown` result means permission. A future source-evidence viewer needs a narrow backend read API; no new renderer access to raw database rows or arbitrary file paths is introduced here. The optional local semantic reviewer remains unimplemented.
+No renderer changes are required for this milestone. The UI teammate should not show these records as a new verdict or infer that an `unknown` result means permission. A future source-evidence viewer needs a narrow backend read API; no new renderer access to raw database rows or arbitrary file paths is introduced here. The optional local semantic reviewer remains unimplemented.
 
 ## Validation
 

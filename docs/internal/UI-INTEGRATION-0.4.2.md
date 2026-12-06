@@ -1,6 +1,6 @@
 # UI integration 0.4.2
 
-Merged Vyom's `b94d7c1eabb3b7643bb48c56454e8c8a3416d984` into the existing backend branch. This keeps his light/black themes, full-window Discussions, workspace dialog, sidebar profile placement and mini-chat design.
+Merged the UI teammate's `b94d7c1eabb3b7643bb48c56454e8c8a3416d984` into the existing backend branch. This keeps his light/black themes, full-window Discussions, workspace dialog, sidebar profile placement and mini-chat design.
 
 Integration repairs:
 

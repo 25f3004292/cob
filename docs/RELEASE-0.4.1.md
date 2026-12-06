@@ -61,7 +61,7 @@ long-term leak-free behavior.
 
 Backend/preload/native-dialog entry points are available, but the new hosting,
 reconnect, backup and maintenance settings presentation has not been added in
-this pass. Vyom's existing hosting-panel assignment remains separate. Restoring
+this pass. The UI teammate's existing hosting-panel assignment remains separate. Restoring
 a backup produces an offline SQLite copy and does not switch the running app's
 database. Backups require the original Windows account/device; portable
 cross-device disaster recovery is not implemented.

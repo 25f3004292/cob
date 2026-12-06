@@ -57,5 +57,5 @@ See `INTERNET-TRANSPORT-STATUS.md` for final command results.
 
 This is planned migration, not crash failover or universal NAT traversal.
 Separate-network laptop tests and an updated installer remain release checks.
-The UI assignment is `VYOM-HOSTING-UI-INTEGRATION.md`; the live backend reports
+The UI assignment is `TEAMMATE-HOSTING-UI-INTEGRATION.md`; the live backend reports
 `state.hosting.available: true` and explicitly exposes `fenced` state.

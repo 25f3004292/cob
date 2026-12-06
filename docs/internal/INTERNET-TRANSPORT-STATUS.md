@@ -31,8 +31,8 @@ stronger hardware does not create an inbound route.
 
 ## UI assignment
 
-Backend state/actions are live. The hosting panel remains assigned to Vyom in
-`VYOM-HOSTING-UI-INTEGRATION.md`; it has not been integrated in this checkpoint.
+Backend state/actions are live. The hosting panel remains assigned to the UI teammate in
+`TEAMMATE-HOSTING-UI-INTEGRATION.md`; it has not been integrated in this checkpoint.
 No mascot graphics or animations changed. Source version is 0.4.1. The local
 development installer and verification record are described in `RELEASE-0.4.1.md`.
 The hosting/settings presentation remains pending. No installer or public

@@ -12,14 +12,14 @@ function fakeFetch(calls: string[], fail = false, slowMs = 0) {
     calls.push(url);
     if (slowMs) await new Promise((r, j) => { const t = setTimeout(r, slowMs); init?.signal?.addEventListener("abort", () => (clearTimeout(t), j(new Error("aborted")))); });
     if (fail) throw new Error("offline");
-    if (url.includes("duckduckgo")) return ok({ Heading: "Kaya AI Grand Challenge", AbstractText: "A competition for AI agents.", AbstractURL: "https://example.org/kaya" });
+    if (url.includes("duckduckgo")) return ok({ Heading: "Northwind Robotics Cup", AbstractText: "A competition for AI agents.", AbstractURL: "https://example.org/cup" });
     if (url.includes("search/page")) return ok({ pages: [{ key: "Google_Cloud_Platform", title: "Google Cloud Platform", description: "Cloud services" }] });
     return ok({ extract: "Google Cloud Platform is a suite of cloud services.", content_urls: { desktop: { page: "https://en.wikipedia.org/wiki/Google_Cloud_Platform" } } });
   }) as never;
 }
 
 test("which questions need the web, and the search text has no project data", () => {
-  assert.equal(needsWeb("What is the Kaya AI Grand Challenge?"), true);
+  assert.equal(needsWeb("What is the Northwind Robotics Cup?"), true);
   assert.equal(needsWeb("can I use Google Cloud Platform for this?"), true);
   assert.equal(needsWeb("What is the team working on?"), false, "the team's own work comes from Cobble's records");
   assert.equal(needsWeb("why does src/core/service.ts fail?"), false, "file paths are never sent");
@@ -52,13 +52,13 @@ test("in Your chat: the web context is built from the question only, and 'web of
     const calls: string[] = [];
     service.webFetch = fakeFetch(calls);
     const deps = (service as unknown as { projectChat: { deps: { webContext: (t: string, q: string) => Promise<string> } } }).projectChat.deps;
-    const context = await deps.webContext(team.id, "What is the Kaya AI Grand Challenge?");
-    assert.match(context, /\[W1\] Kaya AI Grand Challenge: A competition for AI agents\. \(https:\/\/example\.org\/kaya\)/);
+    const context = await deps.webContext(team.id, "What is the Northwind Robotics Cup?");
+    assert.match(context, /\[W1\] Northwind Robotics Cup: A competition for AI agents\. \(https:\/\/example\.org\/cup\)/);
     assert.ok(calls.every((u) => !/Aarya|Shop/i.test(decodeURIComponent(u))), "no names or project in any request");
     assert.equal(await deps.webContext(team.id, "What is the team working on?"), "");
     service.store.set("webAnswers", false);
     calls.length = 0;
-    assert.equal(await deps.webContext(team.id, "What is the Kaya AI Grand Challenge?"), "");
+    assert.equal(await deps.webContext(team.id, "What is the Northwind Robotics Cup?"), "");
     assert.deepEqual(calls, [], "off: no requests");
   } finally {
     await service.close();
