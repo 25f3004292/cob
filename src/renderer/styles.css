@@ -3362,3 +3362,6 @@ body:has(.mini-chat-host) {
 .models-settings .models-saved button { margin-left: 6px; }
 .models-settings .models-note,
 .models-settings .models-check { margin-top: 8px; }
+.models-settings .models-files ul { list-style: none; padding: 0; margin: 4px 0 8px; }
+.models-settings .models-files li { padding: 3px 0; }
+.models-settings .models-files h3 { font-size: 1em; margin: 10px 0 4px; }

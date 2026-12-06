@@ -1099,6 +1099,8 @@ Answer: ${clip(x.answer, 400)}`,
   webFetch: typeof fetch = (...args) => (process.env.NODE_TEST_CONTEXT ? Promise.reject(new Error("No network in tests")) : fetch(...args));
   /** Talks to local and remote model servers (tests swap it). */
   llmFetch?: typeof fetch;
+  /** Home folder to look for downloaded models in (tests swap it). */
+  llmHome?: string;
   /** Runs deploy commands (tests swap it). */
   shipRunner?: import("./service-ship").ShipRunner;
   /** The desktop app saves a picture of the live preview here. */

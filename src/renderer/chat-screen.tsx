@@ -186,8 +186,8 @@ export function Chat({
             </h2>
             <small>
               {recipient === "team"
-                ? "Team discussion channel"
-                : "Private message through your team host"}
+                ? "Talk with your teammates here: share plans, ideas and notes, and agree on who does what. Everyone on the team sees these messages."
+                : "A private conversation with this teammate, sent through your team host. Other teammates do not see it."}
             </small>
           </div>
           {onOpenFloating && (

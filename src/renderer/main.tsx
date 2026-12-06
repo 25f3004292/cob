@@ -259,16 +259,12 @@ function App() {
               {theme === "dark" ? <IconSun /> : <IconMoon />}
               <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
             </button>
-            <span className="connection">
-              <i
-                className={
-                  ideConnected(state) ? "status-dot green" : "status-dot"
-                }
-              />
-              {ideConnected(state)
-                ? `IDE connected (${state.ide.editor ?? "Editor"})`
-                : "IDE not connected"}
-            </span>
+            {ideConnected(state) ? (
+              <span className="connection">
+                <i className="status-dot green" />
+                {`IDE connected (${state.ide.editor ?? "Editor"})`}
+              </span>
+            ) : null}
           </div>
         </header>
 

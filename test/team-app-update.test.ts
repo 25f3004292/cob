@@ -8,6 +8,10 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CobbleService } from "../src/core/service";
 import { UpdateButton } from "../src/renderer/team-chat";
+import { SELF_UPDATE } from "../src/shared/edition";
+
+// The public edition has no self-update, so these do not apply there.
+const selfUpdateTest = SELF_UPDATE ? test : test.skip;
 
 function repo() {
   const root = mkdtempSync(join(tmpdir(), "cobble-app-update-"));
@@ -41,7 +45,7 @@ function repo() {
   return { root, from, to, git };
 }
 
-test("finished team work is brought into the app, rebuilt, and offered as a restart", async () => {
+selfUpdateTest("finished team work is brought into the app, rebuilt, and offered as a restart", async () => {
   const { root, from, to } = repo();
   const service = new CobbleService(":memory:", undefined, {
     screenCheck: async () => ({ screenshot: join(root, "screen.png") }),
@@ -83,7 +87,7 @@ test("finished team work is brought into the app, rebuilt, and offered as a rest
   }
 });
 
-test("app updates: nothing new, another project, failed checks and failed builds", async () => {
+selfUpdateTest("app updates: nothing new, another project, failed checks and failed builds", async () => {
   const { root, from, to, git } = repo();
   const service = new CobbleService(":memory:", undefined, {
     screenCheck: async () => ({ screenshot: join(root, "screen.png") }),
@@ -152,7 +156,7 @@ test("app updates: nothing new, another project, failed checks and failed builds
   }
 });
 
-test("the restart button lists what is new", () => {
+selfUpdateTest("the restart button lists what is new", () => {
   const html = renderToStaticMarkup(
     React.createElement(UpdateButton, {
       items: ["Fix chat input clearing", "Close Pebble"],

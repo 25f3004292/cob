@@ -676,6 +676,8 @@ export interface DesktopApi {
   localModels?(): Promise<import("../core/service-models").LocalModelsView>;
   startLocalModels?(): Promise<{ running: boolean; detail?: string }>;
   installOllama?(): Promise<{ started: boolean; url: string }>;
+  startLmStudio?(): Promise<{ running: boolean; detail?: string }>;
+  addGgufToOllama?(file: string): Promise<{ ok: boolean; name: string; detail?: string }>;
   downloadLocalModel?(model: string): Promise<import("../core/local-llm").PullProgress>;
   cancelLocalDownload?(model: string): Promise<void>;
   deleteLocalModel?(model: string): Promise<import("../core/service-models").LocalModelsView>;

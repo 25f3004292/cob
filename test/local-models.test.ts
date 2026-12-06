@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { localStatus, modelNameFrom, pullModel, type PullProgress } from "../src/core/local-llm";
 import { checkServer, serverAddress, SERVER_PRESETS } from "../src/core/llm-servers";
-import { FreeModelAdapter } from "../src/core/team/api-agent";
+import { apiAdapters } from "../src/core/team/api-agent";
+import { lmStudioModelsOnDisk, looseGgufFiles, ollamaModelsOnDisk, ollamaNameFor } from "../src/core/local-disk";
 import { CobbleService } from "../src/core/service";
 import { LlmServersPanelView, LocalModelsView } from "../src/renderer/models-settings";
 
@@ -70,7 +71,7 @@ test("status shows Ollama running, which catalog models are downloaded, and LM S
   assert.equal(s.catalog.find((m) => m.id === "qwen3.5:4b")!.downloaded, true);
   assert.equal(s.catalog.find((m) => m.id === "qwen3.5:9b")!.downloaded, false);
   assert.equal(s.catalog.find((m) => m.id === "qwen3-coder:30b")!.fits, false, "19 GB does not fit in 16 GB");
-  assert.deepEqual(s.lmstudio, { running: true, models: ["qwen3-8b"] });
+  assert.deepEqual([s.lmstudio.running, s.lmstudio.models], [true, ["qwen3-8b"]]);
   const off = await localStatus({ fetch: fakeOllama({ models: [], running: false }).f, ollamaPath: "C:/ollama.exe" });
   assert.deepEqual([off.ollama.installed, off.ollama.running], [true, false]);
   const none = await localStatus({ fetch: fakeOllama({ models: [], running: false }).f });
@@ -159,13 +160,16 @@ test("LLM servers: addresses are cleaned, a locked server explains the key, and 
 });
 
 test("a server without a key is usable by the free agent (the key is optional for your own server)", async () => {
-  const adapter = new FreeModelAdapter({
+  const sessionDir = mkdtempSync(join(tmpdir(), "cobble-free-"));
+  const adapter = apiAdapters({
+    sessionDir,
     config: () => ({ claudeModel: "claude-opus-5-5", claudeEffort: "high", free: { provider: "custom", model: "Qwen/Qwen3-8B", baseUrl: "https://abc.trycloudflare.com/v1" } }),
     env: {},
     fetch: (async () => json({ data: [{ id: "Qwen/Qwen3-8B" }] })) as typeof fetch,
-  });
+  }).free;
   const found = await adapter.detect();
   assert.equal(found.installed, true, found.error);
+  rmSync(sessionDir, { recursive: true, force: true });
 });
 
 test("the settings sections render the local model list and the Kaggle steps", () => {
@@ -174,7 +178,8 @@ test("the settings sections render the local model list and the Kaggle steps", (
     React.createElement(LocalModelsView, {
       view: {
         ollama: { installed: false, running: false, models: [] },
-        lmstudio: { running: false, models: [] },
+        lmstudio: { installed: true, running: false, models: [], downloaded: [{ key: "qwen_qwen3.5-4b", name: "Qwen Qwen3.5 4B", sizeGb: 3.7, file: "C:/m/q.gguf" }], canStart: true },
+        files: [{ path: "C:/Users/x/Downloads/phi-4-Q4_K_M.gguf", name: "phi-4-Q4_K_M.gguf", sizeGb: 8.4, source: "folder" }],
         memoryGb: 16,
         catalog: [{ id: "qwen3.5:4b", name: "Qwen 3.5 4B", sizeGb: 3.4, note: "Small", downloaded: false, fits: true }],
         downloads: [],
@@ -188,9 +193,14 @@ test("the settings sections render the local model list and the Kaggle steps", (
       onCancel: () => undefined,
       onUse: () => undefined,
       onDelete: () => undefined,
+      onStartLmStudio: () => undefined,
+      onAddToOllama: () => undefined,
     }),
   );
   assert.match(local, /not installed.*Install Ollama/);
+  assert.match(local, /server off.*Start LM Studio server/);
+  assert.match(local, /Qwen Qwen3.5 4B<\/td><td>3.7 GB<\/td><td>In LM Studio<\/td>/);
+  assert.match(local, /Other model files on this PC.*phi-4-Q4_K_M.gguf.*8.4 GB/);
   assert.match(local, /Qwen 3.5 4B.*about 3.4 GB.*Not downloaded.*Download and use/);
   assert.match(local, /Hugging Face/);
   const servers = renderToStaticMarkup(
@@ -206,4 +216,71 @@ test("the settings sections render the local model list and the Kaggle steps", (
   assert.match(servers, /Kaggle notebook \(free GPU\)/);
   assert.match(servers, /vllm serve Qwen\/Qwen3-8B/);
   assert.match(servers, /COBBLE_MODEL_API_KEY is not set/);
+});
+
+/** A home folder with models downloaded without Cobble, in each tool's own layout. */
+function fakeHome() {
+  const home = mkdtempSync(join(tmpdir(), "cobble-home-"));
+  const manifest = (rel: string, size: number) => {
+    const file = join(home, ".ollama", "models", "manifests", rel);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, JSON.stringify({ layers: [{ size }, { size: 1000 }] }));
+  };
+  manifest("registry.ollama.ai/library/qwen3.5/2b", 2_012_012_448);
+  manifest("registry.ollama.ai/library/qwen3.5/9b-q4_K_M", 6_600_000_000);
+  manifest("registry.ollama.ai/someone/tiny/latest", 500_000_000);
+  manifest("hf.co/unsloth/Qwen3.5-4B-GGUF/Q4_K_M", 3_400_000_000);
+  const big = (path: string, mb: number) => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "");
+    truncateSync(path, mb * 1_000_000);
+  };
+  big(join(home, ".lmstudio", "models", "bartowski", "Qwen_Qwen3.5-4B-GGUF", "Qwen_Qwen3.5-4B-Q4_K_M.gguf"), 60);
+  big(join(home, ".lmstudio", "models", "bartowski", "Qwen_Qwen3.5-4B-GGUF", "mmproj-Qwen_Qwen3.5-4B-f16.gguf"), 60);
+  big(join(home, ".cache", "huggingface", "hub", "models--TheBloke--phi-GGUF", "snapshots", "abc", "phi.Q4_K_M.gguf"), 80);
+  big(join(home, "Downloads", "llama-3.2-3b-q4_k_m.gguf"), 70);
+  writeFileSync(join(home, "Downloads", "notes.txt"), "x");
+  return home;
+}
+
+test("models downloaded without Cobble are found on disk: Ollama manifests, LM Studio folders, Hugging Face cache and Downloads", () => {
+  const home = fakeHome();
+  try {
+    const ollama = ollamaModelsOnDisk(home, {});
+    assert.deepEqual(ollama.map((m) => m.id), ["hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M", "qwen3.5:2b", "qwen3.5:9b-q4_K_M", "someone/tiny:latest"]);
+    assert.equal(ollama.find((m) => m.id === "qwen3.5:2b")!.sizeGb, 2);
+    const custom = ollamaModelsOnDisk(mkdtempSync(join(tmpdir(), "cobble-empty-")), { OLLAMA_MODELS: join(home, ".ollama", "models") });
+    assert.equal(custom.length, 4, "OLLAMA_MODELS points to a custom folder");
+    const lms = lmStudioModelsOnDisk(home);
+    assert.equal(lms.length, 1, "the vision projector file is not a model");
+    assert.equal(lms[0]!.key, "qwen_qwen3.5-4b");
+    assert.equal(lms[0]!.name, "Qwen_Qwen3.5-4B");
+    const files = looseGgufFiles(home, {});
+    assert.deepEqual(files.map((f) => [f.source, f.name]).sort(), [["folder", "llama-3.2-3b-q4_k_m.gguf"], ["huggingface", "TheBloke/phi-GGUF · phi.Q4_K_M.gguf"]]);
+    assert.equal(ollamaNameFor("C:/x/Qwen_Qwen3.5-4B-Q4_K_M.gguf"), "qwen_qwen3.5-4b-q4_k_m");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("with Ollama closed, its downloaded models still show as downloaded, and only files Cobble found can be added to Ollama", async () => {
+  const home = fakeHome();
+  const { root, service } = setup();
+  service.llmFetch = fakeOllama({ models: [], running: false }).f;
+  service.llmHome = home;
+  try {
+    const view = await service.localModels();
+    assert.equal(view.ollama.running, false);
+    assert.equal(view.ollama.installed, true, "models on disk mean Ollama is installed");
+    assert.ok(view.ollama.models.some((m) => m.id === "qwen3.5:2b" && m.onDisk));
+    assert.equal(view.catalog.find((m) => m.id === "qwen3.5:9b")!.downloaded, false, "9b-q4_K_M is a different tag");
+    assert.equal(view.lmstudio.installed, true);
+    assert.equal(view.lmstudio.downloaded[0]!.key, "qwen_qwen3.5-4b");
+    assert.equal(view.files.length, 2);
+    await assert.rejects(service.addGgufToOllama(join(home, "elsewhere.gguf")), /did not find that file/);
+  } finally {
+    await service.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true });
+  }
 });

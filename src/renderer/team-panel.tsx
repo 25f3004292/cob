@@ -21,6 +21,47 @@ const MemoryPanel = lazy(() => import("./memory-panel").then((m) => ({ default: 
 const ChangesPanel = lazy(() => import("./changes-panel").then((m) => ({ default: m.ChangesPanel })));
 const PreviewPane = lazy(() => import("./preview-pane").then((m) => ({ default: m.PreviewPane })));
 const RunPanel = lazy(() => import("./run-panel").then((m) => ({ default: m.RunPanel })));
+
+/** The project panels in the nav bar above the data, in the order people use them. */
+const TEAM_PANELS = [
+  ["git", "Git"],
+  ["changes", "Changes"],
+  ["preview", "Preview"],
+  ["run", "Run and ship"],
+  ["stage", "Local stage"],
+  ["files", "Files"],
+  ["memory", "Memory"],
+  ["logs", "Logs"],
+  ["health", "Agent health"],
+  ["whats-new", "What's new"],
+] as const;
+type TeamPanelId = (typeof TEAM_PANELS)[number][0];
+const isTeamPanel = (p: unknown): p is TeamPanelId => TEAM_PANELS.some(([id]) => id === p);
+
+function TeamPanelBody({ panel, teamId }: { panel: TeamPanelId; teamId: string }) {
+  switch (panel) {
+    case "git":
+      return <GitPanel teamId={teamId} />;
+    case "whats-new":
+      return <WhatsNewPanel />;
+    case "health":
+      return <AgentHealthPanel />;
+    case "logs":
+      return <LogsPanel />;
+    case "stage":
+      return <StagePanel />;
+    case "files":
+      return <FilesPanel />;
+    case "memory":
+      return <MemoryPanel />;
+    case "changes":
+      return <ChangesPanel />;
+    case "preview":
+      return <PreviewPane />;
+    case "run":
+      return <RunPanel />;
+  }
+}
 import type {
   AgentDetection,
   AutopilotOptions,
@@ -156,60 +197,18 @@ function TeamPanelContent({
   const [shareDependencies, setShareDependencies] = useState(false);
   const desktop = window.cobble;
   const [showData, setShowData] = useState(false);
-  const [showGit, setShowGit] = useState(false);
-  const [showWhatsNew, setShowWhatsNew] = useState(false);
-  const [showHealth, setShowHealth] = useState(false);
-  // Open panels come back after a restart or a crash.
-  const panelsRestored = useRef(false);
-  useEffect(() => {
-    void window.cobble?.uiState?.().then(
-      (saved) => {
-        const open = new Set(saved?.panels ?? []);
-        if (open.has("git")) setShowGit(true);
-        if (open.has("whats-new")) setShowWhatsNew(true);
-        if (open.has("health")) setShowHealth(true);
-        if (open.has("logs")) setShowLogs(true);
-        if (open.has("stage")) setShowStage(true);
-        if (open.has("files")) setShowFiles(true);
-        if (open.has("memory")) setShowMemory(true);
-        if (open.has("changes")) setShowChanges(true);
-        if (open.has("preview")) setShowPreview(true);
-        if (open.has("run")) setShowRun(true);
-        panelsRestored.current = true;
-      },
-      () => (panelsRestored.current = true),
-    );
-  }, []);
-  const [showLogs, setShowLogs] = useState(false);
-  const [showStage, setShowStage] = useState(false);
-  const [showFiles, setShowFiles] = useState(false);
-  const [showMemory, setShowMemory] = useState(false);
-  const [showChanges, setShowChanges] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
-  const [showRun, setShowRun] = useState(false);
+  // One project panel at a time, chosen from the nav bar; none by default.
+  const [panel, setPanel] = useState<TeamPanelId | null>(null);
   useEffect(() => {
     const open = (e: Event) => {
-      const panel = String((e as CustomEvent).detail ?? "");
-      if (panel === "git") setShowGit(true);
-      else if (panel === "whats-new") setShowWhatsNew(true);
-      else if (panel === "health") setShowHealth(true);
-      else if (panel === "logs") setShowLogs(true);
-      else if (panel === "stage") setShowStage(true);
-      else if (panel === "files") setShowFiles(true);
-      else if (panel === "memory") setShowMemory(true);
-      else if (panel === "changes") setShowChanges(true);
-      else if (panel === "preview") setShowPreview(true);
-      else if (panel === "run") setShowRun(true);
-      setTimeout(() => document.getElementById(`agent-team-${panel}`)?.scrollIntoView({ block: "start" }), 50);
+      const wanted = String((e as CustomEvent).detail ?? "");
+      if (!isTeamPanel(wanted)) return;
+      setPanel(wanted);
+      setTimeout(() => document.getElementById(`agent-team-${wanted}`)?.scrollIntoView({ block: "start" }), 50);
     };
     window.addEventListener("cobble:open-panel", open);
     return () => window.removeEventListener("cobble:open-panel", open);
   }, []);
-  useEffect(() => {
-    if (!panelsRestored.current) return;
-    const panels = [showGit && "git", showWhatsNew && "whats-new", showHealth && "health", showLogs && "logs", showStage && "stage", showFiles && "files", showMemory && "memory", showChanges && "changes", showPreview && "preview", showRun && "run"].filter((p): p is string => !!p);
-    void window.cobble?.setUiState?.({ panels }).catch(() => undefined);
-  }, [showGit, showWhatsNew, showHealth, showLogs, showStage, showFiles, showMemory, showChanges, showPreview, showRun]);
   const chatApi = useMemo(
     () =>
       desktop?.teamChat && desktop?.sendTeamChat
@@ -487,134 +486,28 @@ function TeamPanelContent({
           )}
         </p>
       )}
-      <button
-        type="button"
-        aria-expanded={showGit}
-        aria-controls="agent-team-git"
-        onClick={() => setShowGit(!showGit)}
-      >
-        Git
-      </button>
-      {showGit && (
-        <div id="agent-team-git">
-          <Suspense fallback={<p>Loading…</p>}><GitPanel teamId={teamId} /></Suspense>
+      <nav className="team-panel-nav" aria-label="Project panels">
+        <div role="tablist" className="team-panel-tabs">
+          {TEAM_PANELS.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={panel === id}
+              aria-controls={`agent-team-${id}`}
+              className={panel === id ? "team-panel-tab is-active" : "team-panel-tab"}
+              onClick={() => setPanel(panel === id ? null : id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showWhatsNew}
-        aria-controls="agent-team-whats-new"
-        onClick={() => setShowWhatsNew(!showWhatsNew)}
-      >
-        What's new
-      </button>
-      {showWhatsNew && (
-        <div id="agent-team-whats-new">
-          <Suspense fallback={<p>Loading…</p>}><WhatsNewPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showHealth}
-        aria-controls="agent-team-health"
-        onClick={() => setShowHealth(!showHealth)}
-      >
-        Agent health
-      </button>
-      {showHealth && (
-        <div id="agent-team-health">
-          <Suspense fallback={<p>Loading…</p>}><AgentHealthPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showLogs}
-        aria-controls="agent-team-logs"
-        onClick={() => setShowLogs(!showLogs)}
-      >
-        Logs
-      </button>
-      {showLogs && (
-        <div id="agent-team-logs">
-          <Suspense fallback={<p>Loading…</p>}><LogsPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showStage}
-        aria-controls="agent-team-stage"
-        onClick={() => setShowStage(!showStage)}
-      >
-        Local stage
-      </button>
-      {showStage && (
-        <div id="agent-team-stage">
-          <Suspense fallback={<p>Loading…</p>}><StagePanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showFiles}
-        aria-controls="agent-team-files"
-        onClick={() => setShowFiles(!showFiles)}
-      >
-        Files
-      </button>
-      {showFiles && (
-        <div id="agent-team-files">
-          <Suspense fallback={<p>Loading…</p>}><FilesPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showMemory}
-        aria-controls="agent-team-memory"
-        onClick={() => setShowMemory(!showMemory)}
-      >
-        Memory
-      </button>
-      {showMemory && (
-        <div id="agent-team-memory">
-          <Suspense fallback={<p>Loading…</p>}><MemoryPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showChanges}
-        aria-controls="agent-team-changes"
-        onClick={() => setShowChanges(!showChanges)}
-      >
-        Changes
-      </button>
-      {showChanges && (
-        <div id="agent-team-changes">
-          <Suspense fallback={<p>Loading…</p>}><ChangesPanel /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showPreview}
-        aria-controls="agent-team-preview"
-        onClick={() => setShowPreview(!showPreview)}
-      >
-        Preview
-      </button>
-      {showPreview && (
-        <div id="agent-team-preview">
-          <Suspense fallback={<p>Loading…</p>}><PreviewPane /></Suspense>
-        </div>
-      )}
-      <button
-        type="button"
-        aria-expanded={showRun}
-        aria-controls="agent-team-run"
-        onClick={() => setShowRun(!showRun)}
-      >
-        Run and ship
-      </button>
-      {showRun && (
-        <div id="agent-team-run">
-          <Suspense fallback={<p>Loading…</p>}><RunPanel /></Suspense>
+      </nav>
+      {panel && (
+        <div id={`agent-team-${panel}`} role="tabpanel" className="team-panel-body">
+          <Suspense fallback={<p>Loading…</p>}>
+            <TeamPanelBody panel={panel} teamId={teamId} />
+          </Suspense>
         </div>
       )}
       <div

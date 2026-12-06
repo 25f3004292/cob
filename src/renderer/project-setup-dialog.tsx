@@ -175,64 +175,74 @@ export function ProjectSetupDialog({
             Dependencies have not been installed. Review the project
             instructions before installing or running anything.
           </p>
-          <button type="button" onClick={dismiss}>
-            Done
-          </button>
+          <div className="project-setup-actions">
+            <button type="button" className="ps-primary" onClick={dismiss}>
+              Done
+            </button>
+          </div>
         </div>
       ) : (
-        <form onSubmit={submit} aria-busy={busy}>
+        <form onSubmit={submit} aria-busy={busy} className="ps-form">
           <fieldset disabled={busy}>
-            <legend>How would you like to begin?</legend>
-            <label>
-              <input
-                type="radio"
-                name={`${id}-mode`}
-                checked={mode === "new"}
-                onChange={() => setMode("new")}
-              />{" "}
-              Start new
-            </label>
-            <label>
-              <input
-                type="radio"
-                name={`${id}-mode`}
-                checked={mode === "import"}
-                onChange={() => setMode("import")}
-              />{" "}
-              Import
-            </label>
+            <legend className="ps-legend">How would you like to begin?</legend>
+            <div className="ps-choice-row">
+              <label className={mode === "new" ? "ps-choice is-on" : "ps-choice"}>
+                <input
+                  type="radio"
+                  name={`${id}-mode`}
+                  checked={mode === "new"}
+                  onChange={() => setMode("new")}
+                />
+                <span className="ps-choice-title">Start new</span>
+                <span className="ps-choice-text">An empty folder, with a starter if you like.</span>
+              </label>
+              <label className={mode === "import" ? "ps-choice is-on" : "ps-choice"}>
+                <input
+                  type="radio"
+                  name={`${id}-mode`}
+                  checked={mode === "import"}
+                  onChange={() => setMode("import")}
+                />
+                <span className="ps-choice-title">Import</span>
+                <span className="ps-choice-text">A project you already have, here or on GitHub.</span>
+              </label>
+            </div>
             {mode === "import" && (
-              <fieldset>
-                <legend>Import from</legend>
-                <label>
+              <fieldset className="ps-segment">
+                <legend className="ps-sublegend">Import from</legend>
+                <label className={source === "local" ? "ps-seg is-on" : "ps-seg"}>
                   <input
                     type="radio"
                     name={`${id}-source`}
                     checked={source === "local"}
                     onChange={() => setSource("local")}
-                  />{" "}
-                  Local folder
+                  />
+                  <span>Local folder</span>
                 </label>
-                <label>
+                <label className={source === "github" ? "ps-seg is-on" : "ps-seg"}>
                   <input
                     type="radio"
                     name={`${id}-source`}
                     checked={source === "github"}
                     onChange={() => setSource("github")}
-                  />{" "}
-                  GitHub URL
+                  />
+                  <span>GitHub URL</span>
                 </label>
               </fieldset>
             )}
-            <label htmlFor={`${id}-name`}>Project name</label>
-            <input
-              id={`${id}-name`}
-              required
-              value={name}
-              onChange={(e) => setName(e.currentTarget.value)}
-            />
+            <div className="ps-field">
+              <label htmlFor={`${id}-name`}>Project name</label>
+              <input
+                id={`${id}-name`}
+                required
+                value={name}
+                placeholder="My shop"
+                autoFocus
+                onChange={(e) => setName(e.currentTarget.value)}
+              />
+            </div>
             {mode === "import" && source === "github" && (
-              <>
+              <div className="ps-field">
                 <label htmlFor={`${id}-url`}>GitHub repository URL</label>
                 <input
                   id={`${id}-url`}
@@ -242,63 +252,74 @@ export function ProjectSetupDialog({
                   onChange={(e) => setUrl(e.currentTarget.value)}
                   placeholder="https://github.com/owner/repository"
                 />
-              </>
+              </div>
             )}
-            <label htmlFor={`${id}-folder`}>
-              {mode === "import" && source === "local"
-                ? "Existing project folder"
-                : "Destination folder"}
-            </label>
-            <input
-              id={`${id}-folder`}
-              readOnly
-              required
-              value={folder}
-              aria-describedby={`${id}-folder-help`}
-            />
-            <button type="button" onClick={pickFolder}>
-              Choose folder
-            </button>
-            <p id={`${id}-folder-help`}>
-              {mode === "import" && source === "local"
-                ? "Your existing files and Git history stay in place."
-                : "Choose an empty folder. Cobble uses this exact folder for the project."}
-            </p>
-            {mode === "new" && (
-              <>
-                <label htmlFor={`${id}-description`}>
-                  One-line description
-                </label>
+            <div className="ps-field">
+              <label htmlFor={`${id}-folder`}>
+                {mode === "import" && source === "local"
+                  ? "Existing project folder"
+                  : "Destination folder"}
+              </label>
+              <div className="ps-folder">
                 <input
-                  id={`${id}-description`}
+                  id={`${id}-folder`}
+                  readOnly
                   required
-                  value={description}
-                  onChange={(e) => setDescription(e.currentTarget.value)}
+                  value={folder}
+                  placeholder="No folder chosen"
+                  aria-describedby={`${id}-folder-help`}
+                  onClick={pickFolder}
                 />
-                <label htmlFor={`${id}-starter`}>Starter</label>
-                <select
-                  id={`${id}-starter`}
-                  value={starter}
-                  onChange={(e) =>
-                    setStarter(e.currentTarget.value as ProjectStarter)
-                  }
-                >
-                  <option value="empty">Empty</option>
-                  <option value="node-typescript">Node + TypeScript</option>
-                  <option value="react-vite">React + Vite</option>
-                  <option value="python">Python</option>
-                </select>
-              </>
+                <button type="button" className="ps-secondary" onClick={pickFolder}>
+                  Choose folder
+                </button>
+              </div>
+              <p id={`${id}-folder-help`} className="ps-hint">
+                {mode === "import" && source === "local"
+                  ? "Your existing files and Git history stay in place."
+                  : "Choose an empty folder. Cobble uses this exact folder for the project."}
+              </p>
+            </div>
+            {mode === "new" && (
+              <div className="ps-grid">
+                <div className="ps-field">
+                  <label htmlFor={`${id}-description`}>
+                    One-line description
+                  </label>
+                  <input
+                    id={`${id}-description`}
+                    required
+                    value={description}
+                    placeholder="An online shop for handmade mugs"
+                    onChange={(e) => setDescription(e.currentTarget.value)}
+                  />
+                </div>
+                <div className="ps-field">
+                  <label htmlFor={`${id}-starter`}>Starter</label>
+                  <select
+                    id={`${id}-starter`}
+                    value={starter}
+                    onChange={(e) =>
+                      setStarter(e.currentTarget.value as ProjectStarter)
+                    }
+                  >
+                    <option value="empty">Empty</option>
+                    <option value="node-typescript">Node + TypeScript</option>
+                    <option value="react-vite">React + Vite</option>
+                    <option value="python">Python</option>
+                  </select>
+                </div>
+              </div>
             )}
-            <p>Dependencies are not installed. No project commands are run.</p>
+            <p className="ps-note">Dependencies are not installed. No project commands are run.</p>
           </fieldset>
-          {error && <p role="alert">{error}</p>}
-          {busy && <p role="status">Working... Please wait.</p>}
+          {error && <p role="alert" className="ps-error">{error}</p>}
+          {busy && <p role="status" className="ps-busy">Working... Please wait.</p>}
           <div className="project-setup-actions">
-            <button type="button" disabled={busy} onClick={dismiss}>
+            <button type="button" className="ps-secondary" disabled={busy} onClick={dismiss}>
               Cancel
             </button>
-            <button type="submit" disabled={busy}>
+            <button type="submit" className="ps-primary" disabled={busy}>
               {busy
                 ? "Working..."
                 : mode === "new"

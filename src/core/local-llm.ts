@@ -10,6 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
+import type { DiskModel, GgufFile, LmStudioModel } from "./local-disk";
 
 export const OLLAMA_URL = "http://127.0.0.1:11434";
 export const LMSTUDIO_URL = "http://127.0.0.1:1234";
@@ -59,11 +60,15 @@ export function sameModel(a: string, b: string): boolean {
 export interface InstalledModel {
   id: string;
   sizeGb?: number;
+  /** Found in Ollama's folder; Ollama has to be started to use it. */
+  onDisk?: boolean;
 }
 
 export interface LocalStatus {
   ollama: { installed: boolean; running: boolean; version?: string; path?: string; models: InstalledModel[] };
-  lmstudio: { running: boolean; models: string[] };
+  lmstudio: { installed: boolean; running: boolean; models: string[]; downloaded: LmStudioModel[]; canStart: boolean };
+  /** GGUF files elsewhere (Hugging Face cache, Downloads) that can be added to Ollama. */
+  files: GgufFile[];
   /** This PC's memory, to say whether a model fits. */
   memoryGb: number;
   catalog: (CatalogModel & { downloaded: boolean; fits: boolean })[];
@@ -104,7 +109,7 @@ async function getJson<T>(fetchImpl: Fetch, url: string, ms = 2_500): Promise<T 
   }
 }
 
-export async function localStatus(opts: { fetch?: Fetch; ollamaPath?: string | undefined; memoryBytes?: number; downloads?: PullProgress[] } = {}): Promise<LocalStatus> {
+export async function localStatus(opts: { fetch?: Fetch; ollamaPath?: string | undefined; memoryBytes?: number; downloads?: PullProgress[]; disk?: { ollama?: DiskModel[]; lmstudio?: LmStudioModel[]; lmsPath?: string; files?: GgufFile[] } } = {}): Promise<LocalStatus> {
   const f = opts.fetch ?? fetch;
   const [version, tags, lms] = await Promise.all([
     getJson<{ version?: string }>(f, `${OLLAMA_URL}/api/version`),
@@ -114,11 +119,16 @@ export async function localStatus(opts: { fetch?: Fetch; ollamaPath?: string | u
   const models: InstalledModel[] = (tags?.models ?? [])
     .map((m) => ({ id: String(m.name ?? m.model ?? ""), ...(typeof m.size === "number" ? { sizeGb: Math.round((m.size / 1e9) * 10) / 10 } : {}) }))
     .filter((m) => m.id);
+  // Models already on disk (downloaded with or without Cobble) count even while Ollama is closed.
+  for (const d of opts.disk?.ollama ?? []) if (!models.some((m) => sameModel(m.id, d.id))) models.push({ ...d, onDisk: true });
+  const served = (lms?.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
+  const downloaded = opts.disk?.lmstudio ?? [];
   const memoryGb = Math.round(((opts.memoryBytes ?? totalmem()) / 2 ** 30) * 10) / 10;
   const running = !!version;
   return {
-    ollama: { installed: running || !!opts.ollamaPath, running, ...(version?.version ? { version: version.version } : {}), ...(opts.ollamaPath ? { path: opts.ollamaPath } : {}), models },
-    lmstudio: { running: !!lms, models: (lms?.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean) },
+    ollama: { installed: running || !!opts.ollamaPath || !!opts.disk?.ollama?.length, running, ...(version?.version ? { version: version.version } : {}), ...(opts.ollamaPath ? { path: opts.ollamaPath } : {}), models },
+    lmstudio: { installed: !!lms || !!opts.disk?.lmsPath || downloaded.length > 0, running: !!lms, models: served, downloaded, canStart: !!opts.disk?.lmsPath },
+    files: opts.disk?.files ?? [],
     memoryGb,
     catalog: MODEL_CATALOG.map((m) => ({ ...m, downloaded: models.some((i) => sameModel(i.id, m.id)), fits: memoryGb >= m.sizeGb * 1.4 })),
     downloads: opts.downloads ?? [],

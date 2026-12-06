@@ -2,6 +2,7 @@
  * CobbleService methods: autopilot. Attached to CobbleService's
  * prototype in service.ts, so callers use them as before.
  */
+import { SELF_UPDATE } from "../shared/edition";
 import { pilotItemMatches } from "./team/pilot";
 import { PR_FIX_PREFIX } from "./team/types";
 import { detectProjectChecks, relatedTests } from "./team/smart-check";
@@ -140,6 +141,8 @@ export const autopilotMethods: AutopilotMethods = {
       promote?: (teamId: string) => Promise<Pick<PromoteResult, "status" | "from" | "to" | "message">>;
     } = {},
   ): Promise<string> {
+    // The public edition does not update Cobble itself.
+    if (!SELF_UPDATE) return "off";
     const teamId = opts.teamId ?? this.teamId();
     const workspace = this.store.team(teamId)?.workspace;
     if (!workspace || this.appUpdating.has(teamId)) return "idle";

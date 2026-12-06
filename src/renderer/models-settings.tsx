@@ -54,6 +54,8 @@ export function LocalModelsView({
   onCancel,
   onUse,
   onDelete,
+  onStartLmStudio,
+  onAddToOllama,
 }: {
   view: LocalModelsView;
   busy?: boolean;
@@ -66,6 +68,8 @@ export function LocalModelsView({
   onCancel: (model: string) => void;
   onUse: (provider: "ollama" | "lmstudio", model: string) => void;
   onDelete: (model: string) => void;
+  onStartLmStudio: () => void;
+  onAddToOllama: (file: string) => void;
 }) {
   const [custom, setCustom] = useState("");
   const progress = (id: string) => view.downloads.find((d) => d.model === id);
@@ -73,6 +77,12 @@ export function LocalModelsView({
   const catalogIds = new Set(view.catalog.map((m) => m.id));
   const norm = (x: string) => (x.includes(":") ? x : `${x}:latest`).toLowerCase();
   const others = ollama.models.filter((m) => !view.catalog.some((c) => norm(c.id) === norm(m.id)));
+  // LM Studio: what is downloaded there, plus anything its server lists that the scan missed.
+  const lmRows = [
+    ...lmstudio.downloaded,
+    ...lmstudio.models.filter((id) => !lmstudio.downloaded.some((d) => d.key === id)).map((id) => ({ key: id, name: id })),
+  ] as { key: string; name: string; sizeGb?: number; file?: string }[];
+  const lmInUse = (key: string) => view.current.provider === "lmstudio" && view.current.model === key;
   return (
     <section className="panel models-settings" aria-label="Local models">
       <h2>Local models</h2>
@@ -98,7 +108,21 @@ export function LocalModelsView({
           </>
         )}
         {" · "}
-        <strong>LM Studio</strong> {lmstudio.running ? `running, ${lmstudio.models.length} model(s)` : "not running"}
+        <strong>LM Studio</strong>{" "}
+        {lmstudio.running ? (
+          <span>server running</span>
+        ) : lmstudio.installed ? (
+          <>
+            <span>server off</span>{" "}
+            {lmstudio.canStart ? (
+              <button type="button" disabled={busy} onClick={onStartLmStudio}>
+                Start LM Studio server
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <span>not installed</span>
+        )}
       </div>
       <label className="models-role">
         Give the model a role{" "}
@@ -130,7 +154,7 @@ export function LocalModelsView({
                   <div className="small">{m.note}{m.fits ? "" : " · may be too big for this PC"}</div>
                 </td>
                 <td>about {m.sizeGb} GB</td>
-                <td>{p && p.status === "downloading" ? <ProgressBar p={p} /> : m.downloaded ? "Downloaded" : "Not downloaded"}</td>
+                <td>{p && p.status === "downloading" ? <ProgressBar p={p} /> : m.downloaded ? (ollama.running ? "Downloaded" : "Downloaded (Ollama starts when you use it)") : "Not downloaded"}</td>
                 <td>
                   {p?.status === "downloading" ? (
                     <button type="button" onClick={() => onCancel(m.id)}>
@@ -158,7 +182,7 @@ export function LocalModelsView({
             <tr key={m.id}>
               <td>{m.id}</td>
               <td>{m.sizeGb ? `${m.sizeGb} GB` : "—"}</td>
-              <td>Downloaded</td>
+              <td>{m.onDisk ? "Downloaded (Ollama starts when you use it)" : "Downloaded"}</td>
               <td>
                 <button type="button" disabled={busy} onClick={() => onUse("ollama", m.id)}>
                   Use
@@ -169,15 +193,20 @@ export function LocalModelsView({
               </td>
             </tr>
           ))}
-          {lmstudio.models.map((id) => (
-            <tr key={`lms-${id}`}>
-              <td>{id}</td>
-              <td>—</td>
+          {lmRows.map((m) => (
+            <tr key={`lms-${m.key}`}>
+              <td title={m.key}>{m.name}</td>
+              <td>{m.sizeGb ? `${m.sizeGb} GB` : "—"}</td>
               <td>In LM Studio</td>
               <td>
-                <button type="button" disabled={busy} onClick={() => onUse("lmstudio", id)}>
-                  Use
+                <button type="button" disabled={busy || lmInUse(m.key)} onClick={() => onUse("lmstudio", m.key)}>
+                  {lmInUse(m.key) ? "In use" : "Use"}
                 </button>
+                {m.file && ollama.installed ? (
+                  <button type="button" disabled={busy} onClick={() => onAddToOllama(m.file!)}>
+                    Add to Ollama
+                  </button>
+                ) : null}
               </td>
             </tr>
           ))}
@@ -190,6 +219,21 @@ export function LocalModelsView({
             {d.model}: <ProgressBar p={d} />
           </p>
         ))}
+      {view.files.length ? (
+        <div className="models-files">
+          <h3>Other model files on this PC</h3>
+          <ul>
+            {view.files.map((g) => (
+              <li key={g.path}>
+                <span title={g.path}>{g.name}</span> · {g.sizeGb} GB{" "}
+                <button type="button" disabled={busy || !ollama.installed} onClick={() => onAddToOllama(g.path)}>
+                  Add to Ollama
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <form
         className="models-custom"
         onSubmit={(e) => {
@@ -423,6 +467,19 @@ export function ModelsSettings() {
             )
           }
           onCancel={(model) => void act(() => api.cancelLocalDownload?.(model), setLocalNote, () => `Stopped downloading ${model}.`)}
+          onStartLmStudio={() => void act(() => api.startLmStudio?.(), setLocalNote, (r) => ((r as { running: boolean; detail?: string }).running ? "LM Studio's server is running." : (r as { detail?: string }).detail ?? "LM Studio's server did not start."))}
+          onAddToOllama={(file) =>
+            void act(
+              async () => {
+                setLocalNote("Adding the file to Ollama; this can take a minute…");
+                const res = await api.addGgufToOllama?.(file);
+                if (!res?.ok) throw new Error(res?.detail ?? "Ollama could not add the file.");
+                return `Added to Ollama as ${res.name}. Press Use to choose it.`;
+              },
+              setLocalNote,
+              (r) => String(r),
+            )
+          }
           onUse={(provider, model) => void act(() => api.useLocalModel?.(provider, model, role || undefined), setLocalNote, (r) => `${(r as ModelChoice).model} is now the team's local model.`)}
           onDelete={(model) => {
             if (!window.confirm(`Delete ${model} from this PC? You can download it again later.`)) return;

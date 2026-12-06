@@ -49,8 +49,10 @@ test("rarely used screens load on demand", () => {
   for (const [file, name] of [["git-panel", "GitPanel"], ["whats-new-panel", "WhatsNewPanel"], ["agent-health-panel", "AgentHealthPanel"], ["logs-panel", "LogsPanel"]]) {
     assert.ok(panel.includes(`const ${name} = lazy(() => import("./${file}")`), `${name} is loaded when first opened`);
     assert.ok(!new RegExp(`^import \\{[^}]*\\b${name}\\b[^}]*\\} from "\\./${file}"`, "m").test(panel), `${name} is not in the first bundle`);
-    assert.match(panel, new RegExp(`<Suspense fallback=\\{<p>Loading…</p>\\}><${name}\\b`), `${name} shows a short loading note`);
+    assert.match(panel, new RegExp(`return <${name}\\b`), `${name} opens from the panel nav bar`);
   }
+  // The open panel shows a short loading note while its code loads.
+  assert.match(panel, /<Suspense fallback=\{<p>Loading…<\/p>\}>\s*<TeamPanelBody\b/);
   // Cobble's own dependencies stay lean.
   assert.deepEqual(unusedDependencies(".").unused, []);
 });

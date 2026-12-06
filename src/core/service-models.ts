@@ -4,6 +4,20 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  addGgufToOllama,
+  findLms,
+  lmStudioModelsOnDisk,
+  lmsModels,
+  looseGgufFiles,
+  ollamaModelsOnDisk,
+  startLmStudioServer,
+  type DiskModel,
+  type GgufFile,
+  type LmStudioModel,
+} from "./local-disk";
 import type { CobbleService } from "./service";
 import {
   deleteModel,
@@ -47,6 +61,10 @@ export interface ModelsMethods {
   /** Starts a download in the background; progress shows in localModels().downloads. */
   downloadLocalModel(this: CobbleService, input: string): Promise<PullProgress>;
   cancelLocalDownload(this: CobbleService, model: string): void;
+  /** Adds a GGUF file Cobble found on disk (Hugging Face cache, Downloads, LM Studio) to Ollama. */
+  addGgufToOllama(this: CobbleService, file: string): Promise<{ ok: boolean; name: string; detail?: string }>;
+  /** Starts LM Studio's local server with its CLI. */
+  startLmStudio(this: CobbleService): Promise<{ running: boolean; detail?: string }>;
   deleteLocalModel(this: CobbleService, model: string): Promise<LocalModelsView>;
   /** Makes a local model the team's free model; adds a member that uses it when none does. */
   useLocalModel(this: CobbleService, provider: "ollama" | "lmstudio", model: string, opts?: { addMemberAs?: string }): Promise<ModelChoice>;
@@ -86,6 +104,60 @@ function ensureMember(svc: CobbleService, role: string | undefined) {
   svc.addTeamMember({ name: `local${n}`, role, agent: "free" });
 }
 
+type Disk = { ollama: DiskModel[]; lmstudio: LmStudioModel[]; lmsPath?: string; files: GgufFile[]; lmsRoot: string };
+type LmsList = { path: string; at: number; models?: LmStudioModel[]; pending?: Promise<void> };
+const diskCache = new WeakMap<CobbleService, { at: number; disk: Disk }>();
+const lmsCache = new WeakMap<CobbleService, LmsList>();
+
+/** LM Studio's own list (its CLI takes seconds): refreshed in the background at most every 5 min. */
+async function lmsListOf(svc: CobbleService, lmsPath: string, wait: boolean): Promise<LmStudioModel[] | undefined> {
+  let entry = lmsCache.get(svc);
+  if (!entry || entry.path !== lmsPath) {
+    entry = { path: lmsPath, at: 0 };
+    lmsCache.set(svc, entry);
+  }
+  const current = entry;
+  if (!current.pending && (wait || Date.now() - current.at >= 5 * 60_000)) {
+    current.pending = lmsModels(lmsPath)
+      .then((models) => {
+        current.models = models;
+        current.at = Date.now();
+        diskCache.delete(svc);
+      })
+      .catch(() => {})
+      .finally(() => {
+        current.pending = undefined;
+      });
+  }
+  if (wait && current.pending) await current.pending;
+  return current.models;
+}
+
+/** What is on disk, read again at most every 15 s. */
+async function diskOf(svc: CobbleService, fresh = false): Promise<Disk | undefined> {
+  const home = svc.llmHome ?? (svc.llmFetch ? undefined : homedir());
+  if (!home) return undefined;
+  const cached = diskCache.get(svc);
+  if (!fresh && cached && Date.now() - cached.at < 15_000) return cached.disk;
+  const lmsPath = svc.llmHome ? undefined : findLms(home);
+  const fromCli = lmsPath ? await lmsListOf(svc, lmsPath, fresh) : undefined;
+  const disk: Disk = {
+    ollama: ollamaModelsOnDisk(home),
+    lmstudio: fromCli ?? lmStudioModelsOnDisk(home),
+    ...(lmsPath ? { lmsPath } : {}),
+    files: looseGgufFiles(home),
+    lmsRoot: join(home, ".lmstudio", "models"),
+  };
+  diskCache.set(svc, { at: Date.now(), disk });
+  return disk;
+}
+
+/** LM Studio's server names a model by its key; match the key (or the file) to what it serves. */
+function servedLmModel(key: string, served: string[]): string | undefined {
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return served.find((s) => s === key) ?? served.find((s) => norm(s) === norm(key)) ?? served.find((s) => norm(s).endsWith(norm(key)) || norm(key).endsWith(norm(s)));
+}
+
 export const modelsMethods: ModelsMethods = {
   currentModelChoice(this: CobbleService): ModelChoice {
     const { free } = this.modelWorkerConfig();
@@ -95,10 +167,12 @@ export const modelsMethods: ModelsMethods = {
   },
 
   async localModels(this: CobbleService): Promise<LocalModelsView> {
+    const disk = await diskOf(this);
     const status = await localStatus({
       fetch: this.llmFetch ?? fetch,
       ollamaPath: this.llmFetch ? undefined : findOllama(),
       downloads: [...downloadsOf(this).values()].map((d) => d.progress),
+      ...(disk ? { disk } : {}),
     });
     // Finished downloads are shown once, then cleared.
     for (const [model, d] of downloadsOf(this)) if (d.progress.status !== "downloading") downloadsOf(this).delete(model);
@@ -159,14 +233,62 @@ export const modelsMethods: ModelsMethods = {
 
   async useLocalModel(this: CobbleService, provider: "ollama" | "lmstudio", model: string, opts: { addMemberAs?: string } = {}) {
     if (provider !== "ollama" && provider !== "lmstudio") throw new Error("Choose Ollama or LM Studio.");
-    const name = provider === "ollama" ? modelNameFrom(model) : model.trim();
-    const status = await localStatus({ fetch: this.llmFetch ?? fetch });
-    const have = provider === "ollama" ? status.ollama.models.map((m) => m.id) : status.lmstudio.models;
-    if (!have.some((m) => sameModel(m, name))) throw new Error(`${name} is not downloaded yet${provider === "ollama" ? "; press Download first" : " in LM Studio"}.`);
-    this.setModelWorkerConfig({ free: { provider, model: have.find((m) => sameModel(m, name))! } });
+    const f = this.llmFetch ?? fetch;
+    const disk = await diskOf(this, true);
+    let chosen: string;
+    if (provider === "ollama") {
+      const name = modelNameFrom(model);
+      let status = await localStatus({ fetch: f, ...(disk ? { disk } : {}) });
+      if (!status.ollama.models.some((m) => sameModel(m.id, name))) throw new Error(`${name} is not downloaded yet; press Download first.`);
+      if (!status.ollama.running) {
+        // Downloaded before (with or without Cobble) but Ollama is closed: start it.
+        const path = findOllama();
+        if (!path || !(await startOllama(path, { fetch: f }))) throw new Error("Ollama is closed and did not start. Open the Ollama app, then try again.");
+        status = await localStatus({ fetch: f });
+      }
+      chosen = status.ollama.models.find((m) => sameModel(m.id, name))?.id ?? name;
+    } else {
+      const key = model.trim();
+      let status = await localStatus({ fetch: f, ...(disk ? { disk } : {}) });
+      if (!status.lmstudio.running) {
+        if (!disk?.lmsPath) throw new Error("LM Studio's server is off. Open LM Studio, turn on its local server (Developer tab), then try again.");
+        const started = await startLmStudioServer(disk.lmsPath);
+        if (!started.ok) throw new Error(started.detail ?? "LM Studio's server did not start.");
+        status = await localStatus({ fetch: f });
+      }
+      const served = servedLmModel(key, status.lmstudio.models);
+      // LM Studio loads a downloaded model on first use, so its own key also works.
+      if (!served && !status.lmstudio.downloaded.concat(disk?.lmstudio ?? []).some((m) => m.key === key)) throw new Error(`${key} is not in LM Studio.`);
+      chosen = served ?? key;
+    }
+    this.setModelWorkerConfig({ free: { provider, model: chosen } });
     ensureMember(this, opts.addMemberAs);
     this.emit("team", null);
     return this.currentModelChoice();
+  },
+
+  async addGgufToOllama(this: CobbleService, file: string) {
+    const disk = await diskOf(this, true);
+    const known = [
+      ...(disk?.files ?? []).map((g) => g.path),
+      ...(disk?.lmstudio ?? []).flatMap((m) => (m.file ? [isAbsolute(m.file) ? m.file : join(disk!.lmsRoot, m.file)] : [])),
+    ].map((p) => resolve(p));
+    // Only files Cobble itself found; never an arbitrary path from the screen.
+    if (!known.includes(resolve(file))) throw new Error("Cobble did not find that file; refresh the list.");
+    const path = findOllama();
+    if (!path) throw new Error("Install Ollama first.");
+    if (!(await startOllama(path, { fetch: this.llmFetch ?? fetch }))) throw new Error("Ollama did not start.");
+    const result = await addGgufToOllama(path, resolve(file));
+    diskCache.delete(this);
+    this.emit("team", null);
+    return result;
+  },
+
+  async startLmStudio(this: CobbleService) {
+    const disk = await diskOf(this, true);
+    if (!disk?.lmsPath) return { running: false, detail: "Open LM Studio and turn on its local server (Developer tab)." };
+    const r = await startLmStudioServer(disk.lmsPath);
+    return r.ok ? { running: true } : { running: false, ...(r.detail ? { detail: r.detail } : {}) };
   },
 
   llmServers(this: CobbleService): LlmServersView {

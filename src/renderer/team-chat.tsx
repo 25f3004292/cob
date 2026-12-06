@@ -1,3 +1,4 @@
+import { SELF_UPDATE } from "../shared/edition";
 import { createManualDataDropHandler, type ManualDataApi } from "./manual-data-drop";
 import { createChatScroll } from "./chat-scroll";
 import { sendComposer } from "./chat-composer";
@@ -733,7 +734,7 @@ export function TeamChat({
         keepButton && view === "you" ? (
           <div className="ui-status-row">
             <span>{statusLine}</span>
-            {update && api.restartApp ? (
+            {SELF_UPDATE && update && api.restartApp ? (
               <UpdateButton items={update.items} onRestart={() => void api.restartApp!()} />
             ) : null}
             {keepButton}

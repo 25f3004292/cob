@@ -439,3 +439,12 @@
 .agent-team-proposal-items li span {
   flex: 1;
 }
+
+/* Project panels: one nav bar, one panel at a time, none by default. */
+.team-panel-nav { margin: 10px 0 6px; overflow-x: auto; scrollbar-width: thin; }
+.team-panel-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--border) 18%, transparent); white-space: nowrap; }
+.team-panel-tab { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; font-size: 0.9em; padding: 6px 12px; border-radius: 7px; cursor: pointer; opacity: 0.75; transition: background 120ms ease, opacity 120ms ease; }
+.team-panel-tab:hover { opacity: 1; background: color-mix(in srgb, var(--border) 35%, transparent); }
+.team-panel-tab.is-active { opacity: 1; background: var(--accent); color: var(--accent-contrast, #fff); }
+.team-panel-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.team-panel-body { margin-bottom: 12px; }

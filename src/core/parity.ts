@@ -150,6 +150,8 @@ export const ACTION_COMMANDS: Record<string, { command: string } | { screenOnly:
   deploy: { screenOnly: "deploys are the user's button press; production is never authorised through chat" },
   rollback: { screenOnly: "a roll back of production is the user's button press" },
   startLocalModels: { screenOnly: "local models are set up in Settings, Models" },
+  startLmStudio: { screenOnly: "LM Studio is started from Settings, Models" },
+  addGgufToOllama: { screenOnly: "a model file found on disk is added from Settings, Models" },
   installOllama: { screenOnly: "installing Ollama is the user's button press and the installer's own window" },
   downloadLocalModel: { screenOnly: "model downloads are started from Settings, Models" },
   cancelLocalDownload: { screenOnly: "model downloads are managed in Settings, Models" },

@@ -431,6 +431,8 @@ else {
       handle("local-models", () => service.localModels());
       handle("start-local-models", () => service.startLocalModels());
       handle("install-ollama", () => service.installOllama());
+      handle("start-lm-studio", () => service.startLmStudio());
+      handle("add-gguf-to-ollama", (_, file: unknown) => service.addGgufToOllama(llmText(file, "A model file")));
       handle("download-local-model", (_, m: unknown) => service.downloadLocalModel(llmText(m, "A model name")));
       handle("cancel-local-download", (_, m: unknown) => service.cancelLocalDownload(llmText(m, "A model name")));
       handle("delete-local-model", (_, m: unknown) => service.deleteLocalModel(llmText(m, "A model name")));
